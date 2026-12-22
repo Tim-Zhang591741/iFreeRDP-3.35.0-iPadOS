@@ -628,7 +628,7 @@ index f9d8722..5559dce 100644
  set(IOS_NATIVE_DEPS "")
  
 diff --git a/client/iOS/cmake/ExternalFFmpeg.cmake b/client/iOS/cmake/ExternalFFmpeg.cmake
-index b6dd1ea..0ce990a 100644
+index b6dd1ea..2c559d4 100644
 --- a/client/iOS/cmake/ExternalFFmpeg.cmake
 +++ b/client/iOS/cmake/ExternalFFmpeg.cmake
 @@ -1,6 +1,12 @@
@@ -644,7 +644,7 @@ index b6dd1ea..0ce990a 100644
  set(_ff_arch "arm64")
  
  if(PLATFORM MATCHES "SIMULATOR")
-@@ -18,6 +24,12 @@ endif()
+@@ -18,8 +24,26 @@ endif()
  execute_process(
    COMMAND xcrun --sdk ${_ff_sdk} --show-sdk-path OUTPUT_VARIABLE _ff_sysroot OUTPUT_STRIP_TRAILING_WHITESPACE
  )
@@ -654,12 +654,28 @@ index b6dd1ea..0ce990a 100644
 +if(NOT _ff_clang)
 +  set(_ff_clang "clang")
 +endif()
++
++execute_process(
++  COMMAND xcrun --sdk macosx --show-sdk-path OUTPUT_VARIABLE _ff_host_sysroot OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++execute_process(
++  COMMAND xcrun --sdk macosx --find clang OUTPUT_VARIABLE _ff_host_clang OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++if(NOT _ff_host_clang)
++  set(_ff_host_clang "clang")
++endif()
  
  set(_ff_flags "-arch ${_ff_arch} ${_ff_min} -isysroot ${_ff_sysroot} ${_ff_triple}")
++set(_ff_host_flags "-isysroot ${_ff_host_sysroot}")
++set(_ff_env --unset=SDKROOT --unset=IPHONEOS_DEPLOYMENT_TARGET --unset=MACOSX_DEPLOYMENT_TARGET)
  
-@@ -37,12 +49,13 @@ ExternalProject_Add(
+ if(BUILD_SHARED_LIBS)
+   set(EXTRA_ARGS --disable-static --enable-shared)
+@@ -36,13 +60,16 @@ ExternalProject_Add(
+   URL https://github.com/FFmpeg/FFmpeg/archive/refs/tags/${FFMPEG_VERSION}.tar.gz
    URL_HASH ${FFMPEG_HASH}
    CONFIGURE_COMMAND
++    ${CMAKE_COMMAND} -E env ${_ff_env}
      <SOURCE_DIR>/configure --prefix=${DEPS_INSTALL_DIR} --enable-cross-compile --target-os=darwin --arch=${_ff_arch}
 -    --cc=clang --sysroot=${_ff_sysroot} "--extra-cflags=${_ff_flags}" "--extra-ldflags=${_ff_flags}" --disable-gpl
 -    ${EXTRA_ARGS} --enable-pic --disable-x86asm --disable-programs --disable-doc --disable-debug --disable-network
@@ -670,14 +686,15 @@ index b6dd1ea..0ce990a 100644
 -  BUILD_COMMAND make -j
 -  INSTALL_COMMAND make -j install
 +    --cc=${_ff_clang} --as=${_ff_clang} --sysroot=${_ff_sysroot} "--extra-cflags=${_ff_flags}"
-+    "--extra-ldflags=${_ff_flags}" --disable-gpl ${EXTRA_ARGS} --enable-pic --disable-x86asm --disable-programs
++    "--extra-ldflags=${_ff_flags}" --host-cc=${_ff_host_clang} "--host-cflags=${_ff_host_flags}"
++    "--host-ldflags=${_ff_host_flags}" --disable-gpl ${EXTRA_ARGS} --enable-pic --disable-x86asm --disable-programs
 +    --disable-doc --disable-debug --disable-network --disable-autodetect --disable-everything --disable-avdevice
 +    --disable-avformat --disable-avfilter --enable-swscale --enable-swresample --enable-avcodec --enable-avutil
 +    --enable-decoder=h264 --enable-parser=h264 --enable-decoder=hevc --enable-parser=hevc --enable-videotoolbox
 +    --enable-hwaccel=h264_videotoolbox --enable-hwaccel=hevc_videotoolbox
 +    --libdir=${DEPS_INSTALL_DIR}/${CMAKE_INSTALL_LIBDIR}
-+  BUILD_COMMAND make -j${_ff_jobs}
-+  INSTALL_COMMAND make install
++  BUILD_COMMAND ${CMAKE_COMMAND} -E env ${_ff_env} make -j${_ff_jobs}
++  INSTALL_COMMAND ${CMAKE_COMMAND} -E env ${_ff_env} make install
  )
 diff --git a/client/iOS/cmake/ExternalFreeRDP.cmake b/client/iOS/cmake/ExternalFreeRDP.cmake
 index 5691e12..32d7752 100644
@@ -705,7 +722,7 @@ index 48f8b2d..1673211 100644
 +  CMAKE_ARGS ${IOS_CMAKE_ARGS} -DPNG_TESTS:BOOL=OFF -DPNG_TOOLS:BOOL=OFF -DPNG_FRAMEWORK:BOOL=OFF
  )
 diff --git a/client/iOS/cmake/ExternalOpenSSL.cmake b/client/iOS/cmake/ExternalOpenSSL.cmake
-index 4970407..a3d57fe 100644
+index 4970407..67e03ef 100644
 --- a/client/iOS/cmake/ExternalOpenSSL.cmake
 +++ b/client/iOS/cmake/ExternalOpenSSL.cmake
 @@ -1,6 +1,12 @@
@@ -734,7 +751,7 @@ index 4970407..a3d57fe 100644
    set(_ossl_cc_extra "-miphoneos-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
  endif()
  
-@@ -21,10 +31,16 @@ execute_process(COMMAND xcode-select -print-path OUTPUT_VARIABLE _xcode_dev OUTP
+@@ -21,12 +31,20 @@ execute_process(COMMAND xcode-select -print-path OUTPUT_VARIABLE _xcode_dev OUTP
  execute_process(
    COMMAND xcrun --sdk ${_ossl_sdk} --show-sdk-version OUTPUT_VARIABLE _ossl_sdk_ver OUTPUT_STRIP_TRAILING_WHITESPACE
  )
@@ -750,9 +767,14 @@ index 4970407..a3d57fe 100644
 -set(_ossl_cc "${_xcode_dev}/usr/bin/gcc -arch ${_ossl_arch} ${_ossl_cc_extra}")
 +set(_ossl_cc "${_ossl_clang} -arch ${_ossl_arch} ${_ossl_cc_extra}")
  
- set(_ossl_env "CROSS_TOP=${_ossl_cross_top}" "CROSS_SDK=${_ossl_cross_sdk}" "CC=${_ossl_cc}")
+-set(_ossl_env "CROSS_TOP=${_ossl_cross_top}" "CROSS_SDK=${_ossl_cross_sdk}" "CC=${_ossl_cc}")
++set(_ossl_env --unset=SDKROOT --unset=IPHONEOS_DEPLOYMENT_TARGET "CROSS_TOP=${_ossl_cross_top}"
++              "CROSS_SDK=${_ossl_cross_sdk}" "CC=${_ossl_cc}"
++)
  
-@@ -45,6 +61,6 @@ ExternalProject_Add(
+ if(BUILD_SHARED_LIBS)
+   set(ARGS shared)
+@@ -45,6 +63,6 @@ ExternalProject_Add(
    URL_HASH ${OPENSSL_HASH}
    CONFIGURE_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} perl <SOURCE_DIR>/Configure ${_ossl_config_args} ${ARGS}
                      no-tests no-apps no-docs --prefix=${DEPS_INSTALL_DIR} --libdir=${CMAKE_INSTALL_LIBDIR}
