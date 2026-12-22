@@ -1,0 +1,111 @@
+name: Build iFreeRDP 3.35.0 iPadOS ARM64 IPA
+
+on:
+  push:
+    branches:
+      - main
+      - 'build/**'
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build & Verify iFreeRDP 3.35.0 (iPadOS arm64)
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout builder repository
+        uses: actions/checkout@v7
+
+      - name: Prepare macOS + Xcode toolchain
+        run: |
+          set -euo pipefail
+          echo "=== Available Xcode installations ==="
+          ls -d /Applications/Xcode*.app || true
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-version
+
+          brew install pkgconf autoconf automake libtool
+
+          CMAKE_VER="$(cmake --version | head -n1 | awk '{print $3}')"
+          echo "Preinstalled CMake: ${CMAKE_VER}"
+          if ! python3 -c "import sys; v=tuple(map(int, '${CMAKE_VER}'.split('.')[:2])); sys.exit(0 if v >= (3, 30) else 1)"; then
+            echo "Upgrading CMake to >= 3.30..."
+            brew install cmake || brew upgrade cmake
+          fi
+          cmake --version
+
+      - name: Fetch official FreeRDP 3.35.0 source and apply iPadOS patches
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch 3.35.0 https://github.com/FreeRDP/FreeRDP.git freerdp-src
+          COMMIT="$(git -C freerdp-src rev-parse HEAD)"
+          echo "Checked out FreeRDP 3.35.0 commit: ${COMMIT}"
+          if [[ "${COMMIT}" != "61927fa6a2a2176434cf9135bb70a0081da05e48" ]]; then
+            echo "WARNING: Tag 3.35.0 commit (${COMMIT}) differs from expected 61927fa6a2a2176434cf9135bb70a0081da05e48"
+          fi
+          git -C freerdp-src apply --verbose "${GITHUB_WORKSPACE}/patches/ifreerdp-3.35.0-ipados-h264-2752x2064.patch"
+          git -C freerdp-src status -s
+
+      - name: Configure iFreeRDP (OS64 arm64, FFmpeg H.264 + VideoToolbox)
+        working-directory: freerdp-src
+        run: |
+          set -euo pipefail
+          export PKG_CONFIG_LIBDIR="$PWD/build/ios.client.build/deps/Frameworks/pkgconfig"
+          export PKG_CONFIG_PATH=""
+
+          cmake -S client/iOS -B build/ios.client.build \
+            -G Xcode \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/ios.toolchain.cmake" \
+            -DPLATFORM=OS64 \
+            -DDEPLOYMENT_TARGET=15.0 \
+            -DFREERDP_DEFAULT_PROJECT_VERSION=3.35.0 \
+            -DWITH_FFMPEG=ON \
+            -DWITH_OPENH264=OFF \
+            -DWITH_OPENSSL=ON \
+            -DWITH_CJSON=ON \
+            -DWITH_OPUS=ON \
+            -DWITH_PNG=ON \
+            -DWITH_JPEG=ON \
+            -DWITH_WEBP=ON \
+            -DWITH_URIPARSER=ON \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY=""
+
+      - name: Compile Dependencies, FreeRDP 3.35.0, and iFreeRDP (Release-iphoneos)
+        working-directory: freerdp-src
+        run: |
+          set -euo pipefail
+          export PKG_CONFIG_LIBDIR="$PWD/build/ios.client.build/deps/Frameworks/pkgconfig"
+          export PKG_CONFIG_PATH=""
+          JOBS="$(sysctl -n hw.ncpu)"
+
+          cmake --build build/ios.client.build \
+            --config Release \
+            -- \
+            -jobs "${JOBS}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Verify Mach-O Architecture, Dependencies, Codecs & Package SideStore IPA
+        run: |
+          set -euo pipefail
+          chmod +x "${GITHUB_WORKSPACE}/scripts/package_and_verify_ipa.sh"
+          "${GITHUB_WORKSPACE}/scripts/package_and_verify_ipa.sh" \
+            "${GITHUB_WORKSPACE}/freerdp-src" \
+            "${GITHUB_WORKSPACE}/dist"
+
+      - name: Upload SideStore IPA & Verification Report
+        uses: actions/upload-artifact@v7
+        with:
+          name: iFreeRDP-3.35.0-iPadOS-arm64-SideStore
+          path: |
+            dist/iFreeRDP-3.35.0-iPadOS-arm64-SideStore.ipa
+            dist/SHA256SUMS.txt
+            dist/verification-report.txt
+          if-no-files-found: error
+          retention-days: 30

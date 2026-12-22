@@ -1,0 +1,749 @@
+diff --git a/client/iOS/Controllers/RDPSessionViewController.h b/client/iOS/Controllers/RDPSessionViewController.h
+index dd9cff2..1d052b0 100644
+--- a/client/iOS/Controllers/RDPSessionViewController.h
++++ b/client/iOS/Controllers/RDPSessionViewController.h
+@@ -81,6 +81,18 @@
+ 
+ 	// keeps the session running for a moment when app switched background
+ 	UIBackgroundTaskIdentifier _background_task;
++
++	// preserves sub-step trackpad scroll remainder for smooth high-rate scrolling
++	CGFloat _scroll_accumulator_y;
++
++	// optional pass-through HUD for verifying negotiated codec, bitrate, FPS, and decode latency
++	UILabel *_stats_hud_label;
++	NSTimer *_stats_hud_timer;
++	NSTimeInterval _stats_last_timestamp;
++	uint64_t _stats_prev_rx_bytes;
++	uint64_t _stats_prev_tx_bytes;
++	uint64_t _stats_prev_frames;
++	BOOL _stats_hud_visible;
+ }
+ 
+ - (id)initWithNibName:(NSString *)nibNameOrNil
+diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
+index e16ddee..f006d1c 100644
+--- a/client/iOS/Controllers/RDPSessionViewController.m
++++ b/client/iOS/Controllers/RDPSessionViewController.m
+@@ -53,6 +53,35 @@
+ - (CGFloat)advancedKeyboardHeight;
+ - (void)resetTextInput;
+ - (void)commitTextInput;
++- (void)toggleStatsHud:(id)sender;
++- (void)updateStatsHud:(NSTimer *)timer;
++- (void)stopStatsHudTimer;
++- (void)layoutStatsHud;
++@end
++
++// padded pass-through label for session diagnostics HUD
++@interface RDPStatsHudLabel : UILabel
++@end
++
++@implementation RDPStatsHudLabel
++
++- (CGRect)textRectForBounds:(CGRect)bounds limitedToNumberOfLines:(NSInteger)numberOfLines
++{
++	UIEdgeInsets insets = UIEdgeInsetsMake(6.0, 10.0, 6.0, 10.0);
++	CGRect rect = [super textRectForBounds:UIEdgeInsetsInsetRect(bounds, insets)
++	                limitedToNumberOfLines:numberOfLines];
++	rect.origin.x -= insets.left;
++	rect.origin.y -= insets.top;
++	rect.size.width += insets.left + insets.right;
++	rect.size.height += insets.top + insets.bottom;
++	return rect;
++}
++
++- (void)drawTextInRect:(CGRect)rect
++{
++	[super drawTextInRect:UIEdgeInsetsInsetRect(rect, UIEdgeInsetsMake(6.0, 10.0, 6.0, 10.0))];
++}
++
+ @end
+ 
+ // dummy text field
+@@ -100,6 +129,14 @@
+ 		_long_press_active = NO;
+ 		_mouse_drag_active = NO;
+ 		_pointer_is_indirect = NO;
++		_scroll_accumulator_y = 0.0f;
++		_stats_hud_label = nil;
++		_stats_hud_timer = nil;
++		_stats_last_timestamp = 0.0;
++		_stats_prev_rx_bytes = 0;
++		_stats_prev_tx_bytes = 0;
++		_stats_prev_frames = 0;
++		_stats_hud_visible = NO;
+ 	}
+ 
+ 	return self;
+@@ -127,6 +164,38 @@
+ 		[_session_toolbar setCompactScrollEdgeAppearance:appearance];
+ 	}
+ 
++	// add non-intrusive Stats HUD toggle button to existing session toolbar
++	NSMutableArray *toolbarItems =
++	    [NSMutableArray arrayWithArray:[_session_toolbar items] ? [_session_toolbar items] : @[]];
++	UIImage *statsIcon = [UIImage systemImageNamed:@"speedometer"];
++	UIBarButtonItem *statsItem =
++	    statsIcon ? [[[UIBarButtonItem alloc] initWithImage:statsIcon
++	                                                  style:UIBarButtonItemStylePlain
++	                                                 target:self
++	                                                 action:@selector(toggleStatsHud:)] autorelease]
++	              : [[[UIBarButtonItem alloc] initWithTitle:@"Stats"
++	                                                  style:UIBarButtonItemStylePlain
++	                                                 target:self
++	                                                 action:@selector(toggleStatsHud:)] autorelease];
++	if ([toolbarItems count] >= 2)
++		[toolbarItems insertObject:statsItem atIndex:[toolbarItems count] - 1];
++	else
++		[toolbarItems addObject:statsItem];
++	[_session_toolbar setItems:toolbarItems animated:NO];
++
++	// pass-through HUD overlay (hidden by default so original UI is untouched)
++	_stats_hud_label = [[RDPStatsHudLabel alloc] initWithFrame:CGRectZero];
++	[_stats_hud_label setUserInteractionEnabled:NO];
++	[_stats_hud_label setNumberOfLines:3];
++	[_stats_hud_label setFont:[UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightMedium]];
++	[_stats_hud_label setTextColor:[UIColor whiteColor]];
++	[_stats_hud_label setBackgroundColor:[UIColor colorWithWhite:0.08 alpha:0.78]];
++	[_stats_hud_label setTextAlignment:NSTextAlignmentLeft];
++	[[_stats_hud_label layer] setCornerRadius:8.0];
++	[[_stats_hud_label layer] setMasksToBounds:YES];
++	[_stats_hud_label setHidden:YES];
++	[[self view] addSubview:_stats_hud_label];
++
+ 	// init keyboard toolbar
+ 	_keyboard_toolbar = [[RDPKeyboardToolbarView alloc] initWithTarget:self];
+ 	[_dummy_textfield setInputAccessoryView:_keyboard_toolbar];
+@@ -189,6 +258,8 @@
+ 	}
+ 	else
+ 		[self centerSessionViewInViewport];
++
++	[self layoutStatsHud];
+ }
+ 
+ - (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)interfaceOrientation
+@@ -306,6 +377,7 @@
+ 
+ 	// hide toolbar and keyboard
+ 	[self showSessionToolbar:NO];
++	[self stopStatsHudTimer];
+ 	[_dummy_textfield resignFirstResponder];
+ }
+ 
+@@ -313,10 +385,12 @@
+ {
+ 	// remove any observers
+ 	[[NSNotificationCenter defaultCenter] removeObserver:self];
++	[self stopStatsHudTimer];
+ 
+ 	// the session lives on longer so set the delegate to nil
+ 	[_session setDelegate:nil];
+ 
++	[_stats_hud_label release];
+ 	[_advanced_keyboard_view release];
+ 	[_keyboard_toolbar release];
+ 	[_sent_text release];
+@@ -519,11 +593,19 @@
+ 	                                           object:nil];
+ 	[self hardwareKeyboardChanged:nil];
+ 
+-	// another app may have changed the clipboard while this one was inactive
++	// another app may have changed the clipboard while this one was inactive or in Split View / Stage Manager
+ 	[[NSNotificationCenter defaultCenter] addObserver:self
+ 	                                         selector:@selector(localClipboardChanged:)
+ 	                                             name:UIApplicationDidBecomeActiveNotification
+ 	                                           object:nil];
++	[[NSNotificationCenter defaultCenter] addObserver:self
++	                                         selector:@selector(localClipboardChanged:)
++	                                             name:UISceneDidActivateNotification
++	                                           object:nil];
++	[[NSNotificationCenter defaultCenter] addObserver:self
++	                                         selector:@selector(localClipboardChanged:)
++	                                             name:UIPasteboardChangedNotification
++	                                           object:nil];
+ 	[self localClipboardChanged:nil];
+ 
+ 	// ios can suspends the app soon after it switched to the background and may then take its
+@@ -542,6 +624,7 @@
+ 	// not on every bitmap change: with dynamic resolution that happens whenever the view resizes
+ 	[_session setToolbarVisible:YES];
+ 	[self showSessionToolbar:[_session toolbarVisible]];
++	[self layoutStatsHud];
+ 
+ 	// check if session settings changed ...
+ 	// The 2nd width check is to ignore changes in resolution settings due to the RDVH display bug
+@@ -576,6 +659,7 @@
+ 	[self hideConnectingView];
+ 	[self endBackgroundTask];
+ 	[self cancelRemoteResize];
++	[self stopStatsHudTimer];
+ 
+ 	// return to bookmark list
+ 	[[self navigationController] popViewControllerAnimated:YES];
+@@ -1150,20 +1234,45 @@
+ 
+ - (void)handleScroll:(UIPanGestureRecognizer *)gesture
+ {
+-	CGFloat delta = [gesture translationInView:_session_view].y;
+-	if (fabs(delta) < GetScrollGestureDelta())
++	if ([gesture state] == UIGestureRecognizerStateBegan)
++		_scroll_accumulator_y = 0.0f;
++
++	// Measure translation in viewport points so 2x Retina zoomScale (0.5) does not skew step size
++	_scroll_accumulator_y += [gesture translationInView:_session_scrollview].y;
++	[gesture setTranslation:CGPointZero inView:_session_scrollview];
++
++	const CGFloat step = GetScrollGestureDelta();
++	if (fabs(_scroll_accumulator_y) < step)
+ 		return;
+ 
++	int ticks = (int)trunc(_scroll_accumulator_y / step);
++	_scroll_accumulator_y -= (CGFloat)ticks * step;
++
++	// Cap bursts per callback to avoid flooding input queue while preserving velocity
++	const BOOL scrollDown = (ticks > 0);
++	int count = abs(ticks);
++	if (count > 8)
++		count = 8;
++
+ 	CGPoint position = [self currentCursorViewPosition];
+-	[_session sendInputEvent:[self eventDescriptorForMouseEvent:GetMouseWheelEvent(delta > 0)
+-	                                                   position:position]];
+-	[gesture setTranslation:CGPointZero inView:_session_view];
++	NSDictionary *evt = [self eventDescriptorForMouseEvent:GetMouseWheelEvent(scrollDown)
++	                                              position:position];
++	for (int i = 0; i < count; i++)
++		[_session sendInputEvent:evt];
++
++	if ([gesture state] == UIGestureRecognizerStateEnded ||
++	    [gesture state] == UIGestureRecognizerStateCancelled ||
++	    [gesture state] == UIGestureRecognizerStateFailed)
++	{
++		_scroll_accumulator_y = 0.0f;
++	}
+ }
+ 
+ - (void)handleSingle3FingersTap:(UITapGestureRecognizer *)gesture
+ {
+ 	[_session setToolbarVisible:![_session toolbarVisible]];
+ 	[self showSessionToolbar:[_session toolbarVisible]];
++	[self layoutStatsHud];
+ }
+ 
+ - (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction
+@@ -1718,4 +1827,81 @@
+ 	                                         : (IsPad() ? 320.0 : 290.0);
+ }
+ 
++- (void)stopStatsHudTimer
++{
++	if (_stats_hud_timer)
++	{
++		[_stats_hud_timer invalidate];
++		[_stats_hud_timer release];
++		_stats_hud_timer = nil;
++	}
++}
++
++- (void)layoutStatsHud
++{
++	if (!_stats_hud_label || !_stats_hud_visible)
++		return;
++
++	UIEdgeInsets safe = [[self view] safeAreaInsets];
++	const CGFloat margin = 12.0;
++	CGFloat topY = MAX(safe.top, 8.0) + margin;
++	if (_session_toolbar_visible)
++		topY += TOOLBAR_HEIGHT + 6.0;
++
++	const CGFloat maxWidth =
++	    MAX(220.0, [[self view] bounds].size.width - safe.left - safe.right - (margin * 2.0));
++	CGSize fitted = [_stats_hud_label sizeThatFits:CGSizeMake(maxWidth, 140.0)];
++	const CGFloat boxW = MIN(maxWidth, ceil(fitted.width));
++	const CGFloat boxH = MAX(44.0, ceil(fitted.height));
++	const CGFloat boxX = [[self view] bounds].size.width - safe.right - margin - boxW;
++	[_stats_hud_label setFrame:CGRectMake(MAX(safe.left + margin, boxX), topY, boxW, boxH)];
++	[[self view] bringSubviewToFront:_stats_hud_label];
++}
++
++- (void)updateStatsHud:(NSTimer *)timer
++{
++	(void)timer;
++	if (!_stats_hud_visible || !_stats_hud_label || !_session)
++		return;
++
++	const NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
++	const NSTimeInterval elapsed =
++	    (_stats_last_timestamp > 0.0) ? (now - _stats_last_timestamp) : 0.0;
++	_stats_last_timestamp = now;
++
++	NSString *summary = [_session diagnosticsSummaryWithElapsed:elapsed
++	                                                prevRxBytes:&_stats_prev_rx_bytes
++	                                                prevTxBytes:&_stats_prev_tx_bytes
++	                                                 prevFrames:&_stats_prev_frames];
++	[_stats_hud_label setText:(summary ? summary : @"")];
++	[self layoutStatsHud];
++}
++
++- (void)toggleStatsHud:(id)sender
++{
++	(void)sender;
++	_stats_hud_visible = !_stats_hud_visible;
++	if (_stats_hud_visible)
++	{
++		_stats_last_timestamp = 0.0;
++		_stats_prev_rx_bytes = 0;
++		_stats_prev_tx_bytes = 0;
++		_stats_prev_frames = 0;
++		[_stats_hud_label setHidden:NO];
++		[self updateStatsHud:nil];
++		[self stopStatsHudTimer];
++		_stats_hud_timer = [[NSTimer timerWithTimeInterval:1.0
++		                                            target:self
++		                                          selector:@selector(updateStatsHud:)
++		                                          userInfo:nil
++		                                           repeats:YES] retain];
++		[[NSRunLoop mainRunLoop] addTimer:_stats_hud_timer forMode:NSRunLoopCommonModes];
++	}
++	else
++	{
++		[self stopStatsHudTimer];
++		[_stats_hud_label setHidden:YES];
++	}
++}
++
+ @end
+diff --git a/client/iOS/Misc/Utils.m b/client/iOS/Misc/Utils.m
+index a88879f..1d447da 100644
+--- a/client/iOS/Misc/Utils.m
++++ b/client/iOS/Misc/Utils.m
+@@ -171,6 +171,10 @@ NSArray *ResolutionModes()
+ 	                              ScreenResolutionDescription(TSXScreenOptionFixed, 1600, 1200),
+ 	                              ScreenResolutionDescription(TSXScreenOptionFixed, 1920, 1080),
+ 	                              ScreenResolutionDescription(TSXScreenOptionFixed, 1920, 1200),
++	                              ScreenResolutionDescription(TSXScreenOptionFixed, 2388, 1668),
++	                              ScreenResolutionDescription(TSXScreenOptionFixed, 2420, 1668),
++	                              ScreenResolutionDescription(TSXScreenOptionFixed, 2732, 2048),
++	                              ScreenResolutionDescription(TSXScreenOptionFixed, 2752, 2064),
+ 	                              ScreenResolutionDescription(TSXScreenOptionCustom, 0, 0), nil];
+ 	return array;
+ }
+diff --git a/client/iOS/Models/RDPSession.h b/client/iOS/Models/RDPSession.h
+index f49df81..8e054b9 100644
+--- a/client/iOS/Models/RDPSession.h
++++ b/client/iOS/Models/RDPSession.h
+@@ -131,4 +131,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ // returns the session's name (usually the label of the bookmark the session was created with)
+ - (NSString *)sessionName;
+ 
++// returns a formatted live summary of negotiated GFX/H.264 codec, decoder backend, traffic, FPS, and decode latency
++- (NSString *)diagnosticsSummaryWithElapsed:(NSTimeInterval)elapsed
++                                prevRxBytes:(uint64_t *)prevRxBytes
++                                prevTxBytes:(uint64_t *)prevTxBytes
++                                 prevFrames:(uint64_t *)prevFrames;
++
+ @end
+diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
+index 44048ef..60bff67 100644
+--- a/client/iOS/Models/RDPSession.m
++++ b/client/iOS/Models/RDPSession.m
+@@ -12,6 +12,11 @@
+ #import "ios_freerdp_ui.h"
+ #import "ios_freerdp_events.h"
+ 
++#include <freerdp/client.h>
++#include <freerdp/client/rdpgfx.h>
++#include <freerdp/gdi/gdi.h>
++#include <freerdp/utils/gfx.h>
++
+ #import "RDPSession.h"
+ #import "RDPCursor.h"
+ #import "TSXTypes.h"
+@@ -162,24 +167,45 @@ static void freeArguments(int argc, char **argv)
+ 			goto out_free;
+ 	}
+ 
+-	// RemoteFX
+-	if ([_params boolForKey:@"perf_remotefx" with3GEnabled:connected_via_3g])
+-		if (!addArgument(&argc, &argv, "/rfx"))
+-			goto out_free;
++	// Graphics Pipeline (RDPGFX), H.264 (AVC444 + AVC420 + AVC-mixed), Progressive & RemoteFX
++	const BOOL use_rfx = [_params boolForKey:@"perf_remotefx" with3GEnabled:connected_via_3g];
++	const BOOL use_gfx = [_params boolForKey:@"perf_gfx" with3GEnabled:connected_via_3g];
++	const BOOL use_h264 = [_params boolForKey:@"perf_h264" with3GEnabled:connected_via_3g];
+ 
+-	if ([_params boolForKey:@"perf_gfx" with3GEnabled:connected_via_3g])
+-		if (!addArgument(&argc, &argv, "/gfx"))
++	if (use_h264)
++	{
++		// In FreeRDP 3.x, naming a single /gfx codec disables all unnamed codecs.
++		// Explicitly enable AVC444 (v1 & v2), AVC420, AVC-mixed, and Progressive so servers
++		// such as Fedora gnome-remote-desktop can negotiate AVC444 or AVC420 seamlessly.
++		const char *gfx_arg = use_rfx
++		                          ? "/gfx:AVC444:on,AVC420:on,AVC-mixed:on,progressive:on,RFX:on"
++		                          : "/gfx:AVC444:on,AVC420:on,AVC-mixed:on,progressive:on";
++		if (!addArgument(&argc, &argv, "%s", gfx_arg))
+ 			goto out_free;
+-
+-	if ([_params boolForKey:@"perf_h264" with3GEnabled:connected_via_3g])
+-		if (!addArgument(&argc, &argv, "/gfx:AVC444"))
++	}
++	else if (use_gfx)
++	{
++		if (use_rfx)
++		{
++			if (!addArgument(&argc, &argv, "/gfx:progressive:on,RFX:on"))
++				goto out_free;
++		}
++		else
++		{
++			if (!addArgument(&argc, &argv, "/gfx"))
++				goto out_free;
++		}
++	}
++	else if (use_rfx)
++	{
++		if (!addArgument(&argc, &argv, "/rfx"))
+ 			goto out_free;
+-
+-	if (![_params boolForKey:@"perf_remotefx" with3GEnabled:connected_via_3g] &&
+-	    ![_params boolForKey:@"perf_gfx" with3GEnabled:connected_via_3g] &&
+-	    ![_params boolForKey:@"perf_h264" with3GEnabled:connected_via_3g])
++	}
++	else
++	{
+ 		if (!addArgument(&argc, &argv, "/nsc"))
+ 			goto out_free;
++	}
+ 
+ 	if (!addArgument(&argc, &argv, "/cache:bitmap:on,glyph:on"))
+ 		goto out_free;
+@@ -485,6 +511,160 @@ out_free:
+ 	return _name;
+ }
+ 
++static uint64_t ios_stat_by_name(const rdpContext *ctx, const char *target)
++{
++	if (!ctx || !target)
++		return 0;
++
++	const size_t count = freerdp_client_stats_max_index();
++	for (size_t i = 0; i < count; i++)
++	{
++		const char *name = freerdp_client_stats_name_for_index(i);
++		if (name && (strcmp(name, target) == 0))
++			return freerdp_client_stats_value_for_index(ctx, i);
++	}
++	return 0;
++}
++
++- (NSString *)diagnosticsSummaryWithElapsed:(NSTimeInterval)elapsed
++                                prevRxBytes:(uint64_t *)prevRxBytes
++                                prevTxBytes:(uint64_t *)prevTxBytes
++                                 prevFrames:(uint64_t *)prevFrames
++{
++	if (!_freerdp || !_freerdp->context || !_freerdp->context->settings)
++		return @"Session initializing...";
++
++	rdpContext *ctx = _freerdp->context;
++	rdpSettings *settings = ctx->settings;
++	const UINT32 width = freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
++	const UINT32 height = freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
++	const UINT32 bpp = freerdp_settings_get_uint32(settings, FreeRDP_ColorDepth);
++
++	const uint64_t rxBytes = ios_stat_by_name(ctx, "NETWORK_BYTES_RECEIVED");
++	const uint64_t txBytes = ios_stat_by_name(ctx, "NETWORK_BYTES_SENT");
++	const uint64_t rttMs = ios_stat_by_name(ctx, "NETWORK_RTT_AVERAGE_MS");
++	const uint64_t capsVer = ios_stat_by_name(ctx, "GFX_CAPS_VERSION");
++	const uint64_t framesDecoded = ios_stat_by_name(ctx, "RDPGFX_FRAMES_DECODED");
++	const uint64_t framesUnack = ios_stat_by_name(ctx, "RDPGFX_FRAMES_UNACKNOWLEDGED");
++
++	const uint64_t cntAvc444v2 = ios_stat_by_name(ctx, "RDPGFX_CODECID_AVC444v2");
++	const uint64_t cntAvc444 = ios_stat_by_name(ctx, "RDPGFX_CODECID_AVC444");
++	const uint64_t cntAvc420 = ios_stat_by_name(ctx, "RDPGFX_CODECID_AVC420");
++	const uint64_t cntProg = ios_stat_by_name(ctx, "RDPGFX_CODECID_CAPROGRESSIVE") +
++	                         ios_stat_by_name(ctx, "RDPGFX_CODECID_CAPROGRESSIVE_V2");
++	const uint64_t cntClear = ios_stat_by_name(ctx, "RDPGFX_CODECID_CLEARCODEC");
++	const uint64_t cntPlanar = ios_stat_by_name(ctx, "RDPGFX_CODECID_PLANAR");
++	const uint64_t cntRaw = ios_stat_by_name(ctx, "RDPGFX_CODECID_UNCOMPRESSED");
++
++	UINT16 primaryCodecId = RDPGFX_CODECID_UNCOMPRESSED;
++	const char *primaryCodecLabel = "Waiting";
++	const char *primaryStatPrefix = nullptr;
++
++	if (cntAvc444v2 > 0)
++	{
++		primaryCodecId = RDPGFX_CODECID_AVC444v2;
++		primaryCodecLabel = "AVC444v2";
++		primaryStatPrefix = "RDPGFX_CODECID_AVC444v2";
++	}
++	else if (cntAvc444 > 0)
++	{
++		primaryCodecId = RDPGFX_CODECID_AVC444;
++		primaryCodecLabel = "AVC444";
++		primaryStatPrefix = "RDPGFX_CODECID_AVC444";
++	}
++	else if (cntAvc420 > 0)
++	{
++		primaryCodecId = RDPGFX_CODECID_AVC420;
++		primaryCodecLabel = "AVC420";
++		primaryStatPrefix = "RDPGFX_CODECID_AVC420";
++	}
++	else if (cntProg > 0)
++	{
++		primaryCodecId = RDPGFX_CODECID_CAPROGRESSIVE;
++		primaryCodecLabel = "Progressive";
++		primaryStatPrefix = "RDPGFX_CODECID_CAPROGRESSIVE";
++	}
++	else if (cntClear > 0)
++	{
++		primaryCodecId = RDPGFX_CODECID_CLEARCODEC;
++		primaryCodecLabel = "ClearCodec";
++	}
++	else if (cntPlanar > 0)
++	{
++		primaryCodecId = RDPGFX_CODECID_PLANAR;
++		primaryCodecLabel = "Planar";
++	}
++	else if (cntRaw > 0)
++	{
++		primaryCodecLabel = "Uncompressed";
++	}
++	else if (capsVer == 0)
++	{
++		primaryCodecLabel =
++		    freerdp_settings_get_bool(settings, FreeRDP_RemoteFxCodec) ? "Legacy RFX/GDI" : "GDI";
++	}
++
++	const char *backend = nullptr;
++	if (ctx->gdi && ctx->gdi->gfx)
++		backend = rdpgfx_stats_decoder_backend(ctx->gdi->gfx, primaryCodecId);
++
++	double avgDecodeMs = 0.0;
++	double maxDecodeMs = 0.0;
++	if (primaryStatPrefix)
++	{
++		char picKey[96];
++		char sumKey[96];
++		char maxKey[96];
++		snprintf(picKey, sizeof(picKey), "%s_PICTURES", primaryStatPrefix);
++		snprintf(sumKey, sizeof(sumKey), "%s_DECODE_NS_SUM", primaryStatPrefix);
++		snprintf(maxKey, sizeof(maxKey), "%s_DECODE_NS_MAX", primaryStatPrefix);
++		const uint64_t pics = ios_stat_by_name(ctx, picKey);
++		const uint64_t nsSum = ios_stat_by_name(ctx, sumKey);
++		const uint64_t nsMax = ios_stat_by_name(ctx, maxKey);
++		if (pics > 0)
++			avgDecodeMs = ((double)nsSum / (double)pics) / 1e6;
++		maxDecodeMs = (double)nsMax / 1e6;
++	}
++
++	double rxMbps = 0.0;
++	double txKbps = 0.0;
++	double fps = 0.0;
++	if ((elapsed > 0.05) && prevRxBytes && prevTxBytes && prevFrames)
++	{
++		if ((*prevRxBytes > 0) && (rxBytes >= *prevRxBytes))
++			rxMbps = ((double)(rxBytes - *prevRxBytes) * 8.0) / (elapsed * 1e6);
++		if ((*prevTxBytes > 0) && (txBytes >= *prevTxBytes))
++			txKbps = ((double)(txBytes - *prevTxBytes) * 8.0) / (elapsed * 1e3);
++		if ((*prevFrames > 0) && (framesDecoded >= *prevFrames))
++			fps = (double)(framesDecoded - *prevFrames) / elapsed;
++	}
++	if (prevRxBytes)
++		*prevRxBytes = rxBytes;
++	if (prevTxBytes)
++		*prevTxBytes = txBytes;
++	if (prevFrames)
++		*prevFrames = framesDecoded;
++
++	const char *capsStr =
++	    (capsVer != 0) ? rdpgfx_caps_version_str((UINT32)capsVer) : "No-RDPGFX";
++	if (capsStr && (strncmp(capsStr, "RDPGFX_CAPVERSION_", 18) == 0))
++		capsStr += 18;
++
++	NSString *backendPart =
++	    (backend && backend[0]) ? [NSString stringWithFormat:@" [%s]", backend] : @"";
++	const double totalRxMB = (double)rxBytes / (1024.0 * 1024.0);
++
++	return [NSString
++	    stringWithFormat:@"%ux%u (%ubpp) | GFX %s | %s%@\n"
++	                     @"RX %.2f Mbps (%.1f MB) | TX %.0f kbps | RTT %llu ms\n"
++	                     @"%.1f fps | dec %.2f/%.2f ms | unack %llu | 444:%llu 420:%llu prog:%llu",
++	                     width, height, bpp, capsStr ? capsStr : "?", primaryCodecLabel,
++	                     backendPart, rxMbps, totalRxMB, txKbps, (unsigned long long)rttMs, fps,
++	                     avgDecodeMs, maxDecodeMs, (unsigned long long)framesUnack,
++	                     (unsigned long long)(cntAvc444 + cntAvc444v2),
++	                     (unsigned long long)cntAvc420, (unsigned long long)cntProg];
++}
++
+ @end
+ 
+ #pragma mark -
+diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
+index 71f36d9..773e206 100644
+--- a/client/iOS/Views/RDPSessionView.m
++++ b/client/iOS/Views/RDPSessionView.m
+@@ -224,7 +224,10 @@
+ 	_displayLinkTarget = [[RDPSessionDisplayLinkTarget alloc] initWithView:self];
+ 	_displayLink = [[CADisplayLink displayLinkWithTarget:_displayLinkTarget
+ 	                                            selector:@selector(displayLinkDidFire:)] retain];
+-	[_displayLink setPreferredFramesPerSecond:60];
++	if (@available(iOS 15.0, *))
++		[_displayLink setPreferredFrameRateRange:CAFrameRateRangeMake(60.0f, 120.0f, 120.0f)];
++	else
++		[_displayLink setPreferredFramesPerSecond:60];
+ 	[_displayLink setPaused:YES];
+ 	[_displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+ }
+diff --git a/client/iOS/cmake/ExternalDeps.cmake b/client/iOS/cmake/ExternalDeps.cmake
+index f9d8722..5559dce 100644
+--- a/client/iOS/cmake/ExternalDeps.cmake
++++ b/client/iOS/cmake/ExternalDeps.cmake
+@@ -7,7 +7,7 @@ list(APPEND CMAKE_PREFIX_PATH ${DEPS_INSTALL_DIR})
+ 
+ option(WITH_OPENSSL "Build and enable OpenSSL" ON)
+ option(WITH_FFMPEG "Build and enable FFmpeg codec support" ON)
+-option(WITH_OPENH264 "Build and enable OpenH264 codec support" ON)
++option(WITH_OPENH264 "Build and enable OpenH264 codec support" OFF)
+ option(WITH_CJSON "Build cJSON for Azure AD (AAD) support" ON)
+ option(WITH_OPUS "Build Opus audio codec" ON)
+ option(WITH_PNG "Build libpng image support" ON)
+@@ -72,6 +72,16 @@ if(DEFINED CMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY)
+        -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY:STRING=${CMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY}
+   )
+ endif()
++if(DEFINED CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED)
++  list(APPEND IOS_CMAKE_ARGS
++       -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED:STRING=${CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED}
++  )
++endif()
++if(DEFINED CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED)
++  list(APPEND IOS_CMAKE_ARGS
++       -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED:STRING=${CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED}
++  )
++endif()
+ 
+ set(IOS_NATIVE_DEPS "")
+ 
+diff --git a/client/iOS/cmake/ExternalFFmpeg.cmake b/client/iOS/cmake/ExternalFFmpeg.cmake
+index b6dd1ea..1864dae 100644
+--- a/client/iOS/cmake/ExternalFFmpeg.cmake
++++ b/client/iOS/cmake/ExternalFFmpeg.cmake
+@@ -1,6 +1,12 @@
+ include(ExternalProject)
++include(ProcessorCount)
+ include(DepVersions)
+ 
++ProcessorCount(_ff_jobs)
++if(NOT _ff_jobs OR _ff_jobs LESS 1)
++  set(_ff_jobs 4)
++endif()
++
+ set(_ff_arch "arm64")
+ 
+ if(PLATFORM MATCHES "SIMULATOR")
+@@ -18,6 +24,12 @@ endif()
+ execute_process(
+   COMMAND xcrun --sdk ${_ff_sdk} --show-sdk-path OUTPUT_VARIABLE _ff_sysroot OUTPUT_STRIP_TRAILING_WHITESPACE
+ )
++execute_process(
++  COMMAND xcrun --sdk ${_ff_sdk} --find clang OUTPUT_VARIABLE _ff_clang OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++if(NOT _ff_clang)
++  set(_ff_clang "clang")
++endif()
+ 
+ set(_ff_flags "-arch ${_ff_arch} ${_ff_min} -isysroot ${_ff_sysroot} ${_ff_triple}")
+ 
+@@ -37,12 +49,13 @@ ExternalProject_Add(
+   URL_HASH ${FFMPEG_HASH}
+   CONFIGURE_COMMAND
+     <SOURCE_DIR>/configure --prefix=${DEPS_INSTALL_DIR} --enable-cross-compile --target-os=darwin --arch=${_ff_arch}
+-    --cc=clang --sysroot=${_ff_sysroot} "--extra-cflags=${_ff_flags}" "--extra-ldflags=${_ff_flags}" --disable-gpl
+-    ${EXTRA_ARGS} --enable-pic --disable-x86asm --disable-programs --disable-doc --disable-debug --disable-network
+-    --disable-autodetect --disable-everything --disable-avdevice --disable-avformat --disable-avfilter --enable-swscale
+-    --enable-swresample --enable-avcodec --enable-avutil --enable-decoder=h264 --enable-parser=h264
+-    --enable-decoder=hevc --enable-parser=hevc --enable-videotoolbox --enable-hwaccel=h264_videotoolbox
+-    --enable-hwaccel=hevc_videotoolbox --libdir=${DEPS_INSTALL_DIR}/${CMAKE_INSTALL_LIBDIR}
+-  BUILD_COMMAND make -j
+-  INSTALL_COMMAND make -j install
++    --cc=${_ff_clang} --sysroot=${_ff_sysroot} "--extra-cflags=${_ff_flags}" "--extra-ldflags=${_ff_flags}"
++    --disable-gpl ${EXTRA_ARGS} --enable-pic --disable-x86asm --disable-programs --disable-doc --disable-debug
++    --disable-network --disable-autodetect --disable-everything --disable-avdevice --disable-avformat
++    --disable-avfilter --enable-swscale --enable-swresample --enable-avcodec --enable-avutil --enable-decoder=h264
++    --enable-parser=h264 --enable-decoder=hevc --enable-parser=hevc --enable-videotoolbox
++    --enable-hwaccel=h264_videotoolbox --enable-hwaccel=hevc_videotoolbox
++    --libdir=${DEPS_INSTALL_DIR}/${CMAKE_INSTALL_LIBDIR}
++  BUILD_COMMAND make -j${_ff_jobs}
++  INSTALL_COMMAND make install
+ )
+diff --git a/client/iOS/cmake/ExternalFreeRDP.cmake b/client/iOS/cmake/ExternalFreeRDP.cmake
+index 5691e12..32d7752 100644
+--- a/client/iOS/cmake/ExternalFreeRDP.cmake
++++ b/client/iOS/cmake/ExternalFreeRDP.cmake
+@@ -29,7 +29,8 @@ set(FREERDP_EXTRA_CMAKE_ARGS
+     -DWITH_INTERNAL_MD4:BOOL=ON
+     -DWITH_INTERNAL_MD5:BOOL=ON
+     -DWITH_OPENSSL:BOOL=${WITH_OPENSSL}
+-    -DWITH_VIDEOTOOLBOX:BOOL=ON
++    -DWITH_APPLE_VIDEOTOOLBOX:BOOL=ON
++    -DWITH_FFMPEG_HWACCEL:BOOL=${WITH_FFMPEG}
+     -DWITH_FFMPEG:BOOL=${WITH_FFMPEG}
+     -DWITH_VIDEO_FFMPEG:BOOL=${WITH_FFMPEG}
+     -DWITH_DSP_FFMPEG:BOOL=${WITH_FFMPEG}
+diff --git a/client/iOS/cmake/ExternalLibPNG.cmake b/client/iOS/cmake/ExternalLibPNG.cmake
+index 48f8b2d..1673211 100644
+--- a/client/iOS/cmake/ExternalLibPNG.cmake
++++ b/client/iOS/cmake/ExternalLibPNG.cmake
+@@ -4,5 +4,5 @@ include(DepVersions)
+ ExternalProject_Add(
+   libpng URL https://github.com/pnggroup/libpng/archive/refs/tags/${PNG_VERSION}.tar.gz URL_HASH ${PNG_HASH}
+   LIST_SEPARATOR | DOWNLOAD_EXTRACT_TIMESTAMP OFF CMAKE_CACHE_ARGS ${IOS_CMAKE_CACHE_ARGS}
+-  CMAKE_ARGS ${IOS_CMAKE_ARGS} -DPNG_TESTS:BOOL=OFF -DPNG_TOOLS:BOOL=OFF
++  CMAKE_ARGS ${IOS_CMAKE_ARGS} -DPNG_TESTS:BOOL=OFF -DPNG_TOOLS:BOOL=OFF -DPNG_FRAMEWORK:BOOL=OFF
+ )
+diff --git a/client/iOS/cmake/ExternalOpenSSL.cmake b/client/iOS/cmake/ExternalOpenSSL.cmake
+index 4970407..462702c 100644
+--- a/client/iOS/cmake/ExternalOpenSSL.cmake
++++ b/client/iOS/cmake/ExternalOpenSSL.cmake
+@@ -1,6 +1,12 @@
+ include(ExternalProject)
++include(ProcessorCount)
+ include(DepVersions)
+ 
++ProcessorCount(_ossl_jobs)
++if(NOT _ossl_jobs OR _ossl_jobs LESS 1)
++  set(_ossl_jobs 4)
++endif()
++
+ set(_ossl_arch "${CMAKE_OSX_ARCHITECTURES}")
+ 
+ if(PLATFORM MATCHES "SIMULATOR")
+@@ -21,10 +27,16 @@ execute_process(COMMAND xcode-select -print-path OUTPUT_VARIABLE _xcode_dev OUTP
+ execute_process(
+   COMMAND xcrun --sdk ${_ossl_sdk} --show-sdk-version OUTPUT_VARIABLE _ossl_sdk_ver OUTPUT_STRIP_TRAILING_WHITESPACE
+ )
++execute_process(
++  COMMAND xcrun --sdk ${_ossl_sdk} --find clang OUTPUT_VARIABLE _ossl_clang OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++if(NOT _ossl_clang)
++  set(_ossl_clang "${_xcode_dev}/usr/bin/gcc")
++endif()
+ 
+ set(_ossl_cross_top "${_xcode_dev}/Platforms/${_ossl_platform}.platform/Developer")
+ set(_ossl_cross_sdk "${_ossl_platform}${_ossl_sdk_ver}.sdk")
+-set(_ossl_cc "${_xcode_dev}/usr/bin/gcc -arch ${_ossl_arch} ${_ossl_cc_extra}")
++set(_ossl_cc "${_ossl_clang} -arch ${_ossl_arch} ${_ossl_cc_extra}")
+ 
+ set(_ossl_env "CROSS_TOP=${_ossl_cross_top}" "CROSS_SDK=${_ossl_cross_sdk}" "CC=${_ossl_cc}")
+ 
+@@ -45,6 +57,6 @@ ExternalProject_Add(
+   URL_HASH ${OPENSSL_HASH}
+   CONFIGURE_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} perl <SOURCE_DIR>/Configure ${_ossl_config_args} ${ARGS}
+                     no-tests no-apps no-docs --prefix=${DEPS_INSTALL_DIR} --libdir=${CMAKE_INSTALL_LIBDIR}
+-  BUILD_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make -j build_sw
++  BUILD_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make -j${_ossl_jobs} build_sw
+   INSTALL_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make install_sw
+ )
