@@ -35,16 +35,18 @@ jobs:
           uname -a
           ls -d /Applications/Xcode*.app || true
 
-          XCODE_VER_MAJOR="$(xcodebuild -version | head -n1 | awk '{print $2}' | cut -d. -f1)"
+          XCODE_VER_RAW="$(xcodebuild -version)"
+          echo "${XCODE_VER_RAW}"
+          XCODE_VER_MAJOR="$(printf '%s\n' "${XCODE_VER_RAW}" | awk 'NR==1 {split($2, a, "."); print a[1]}')"
           if [[ "${XCODE_VER_MAJOR}" -lt 26 ]]; then
             LATEST_XCODE26="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n1 || true)"
             if [[ -n "${LATEST_XCODE26}" ]]; then
               echo "Selecting ${LATEST_XCODE26}..."
               sudo xcode-select -s "${LATEST_XCODE26}/Contents/Developer"
+              xcodebuild -version
             fi
           fi
 
-          xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
           xcrun --sdk iphoneos --show-sdk-version
 
@@ -60,7 +62,7 @@ jobs:
             brew install "${MISSING_PKGS[@]}"
           fi
 
-          CMAKE_VER="$(cmake --version | head -n1 | awk '{print $3}')"
+          CMAKE_VER="$(cmake --version | awk 'NR==1 {print $3}')"
           echo "Preinstalled CMake: ${CMAKE_VER}"
           if ! python3 -c "import sys; v=tuple(map(int, '${CMAKE_VER}'.split('.')[:2])); sys.exit(0 if v >= (3, 30) else 1)"; then
             echo "Upgrading CMake to >= 3.30..."

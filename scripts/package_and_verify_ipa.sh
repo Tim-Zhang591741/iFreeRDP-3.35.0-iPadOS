@@ -174,22 +174,22 @@ done
 pass "All ${#BINARIES[@]} Mach-O binaries verified: pure arm64, platform=IOS, zero leaked @rpath/host paths"
 
 # 6. Verify VideoToolbox, Metal, FFmpeg H.264, and AVC444/AVC420 codec symbols
-echo "${ALL_OTOOL}" | grep -q "VideoToolbox.framework/VideoToolbox" \
+grep "VideoToolbox.framework/VideoToolbox" <<<"${ALL_OTOOL}" >/dev/null \
   || fail "VideoToolbox.framework is not linked!"
-echo "${ALL_OTOOL}" | grep -q "Metal.framework/Metal" \
+grep "Metal.framework/Metal" <<<"${ALL_OTOOL}" >/dev/null \
   || fail "Metal.framework is not linked!"
-echo "${ALL_OTOOL}" | grep -q "GameController.framework/GameController" \
+grep "GameController.framework/GameController" <<<"${ALL_OTOOL}" >/dev/null \
   || fail "GameController.framework (hardware keyboard) is not linked!"
 pass "Apple hardware frameworks linked: VideoToolbox, CoreMedia, CoreVideo, Metal, UIKit, GameController"
 
 FREERDP_BIN="${STAGE_APP}/Frameworks/freerdp3.framework/freerdp3"
 AVCODEC_BIN="${STAGE_APP}/Frameworks/avcodec.framework/avcodec"
 
-nm -gU "${FREERDP_BIN}" | grep -q "_avc420_decompress" || fail "_avc420_decompress missing from freerdp3"
-nm -gU "${FREERDP_BIN}" | grep -q "_avc444_decompress" || fail "_avc444_decompress missing from freerdp3"
-strings "${FREERDP_BIN}" | grep -q "VideoToolbox" || fail "VideoToolbox H.264 subsystem missing from freerdp3"
-strings "${FREERDP_BIN}" | grep -q "libavcodec" || fail "FFmpeg libavcodec H.264 subsystem missing from freerdp3"
-strings "${AVCODEC_BIN}" | grep -q "h264" || fail "H.264 decoder missing from embedded FFmpeg avcodec"
+nm -gU "${FREERDP_BIN}" | grep "_avc420_decompress" >/dev/null || fail "_avc420_decompress missing from freerdp3"
+nm -gU "${FREERDP_BIN}" | grep "_avc444_decompress" >/dev/null || fail "_avc444_decompress missing from freerdp3"
+strings "${FREERDP_BIN}" | grep "VideoToolbox" >/dev/null || fail "VideoToolbox H.264 subsystem missing from freerdp3"
+strings "${FREERDP_BIN}" | grep "libavcodec" >/dev/null || fail "FFmpeg libavcodec H.264 subsystem missing from freerdp3"
+strings "${AVCODEC_BIN}" | grep "h264" >/dev/null || fail "H.264 decoder missing from embedded FFmpeg avcodec"
 pass "H.264 codecs verified in binaries: avc444_decompress, avc420_decompress, VideoToolbox hardware decoder, and FFmpeg libavcodec H.264"
 
 {
@@ -209,7 +209,7 @@ rm -f "${IPA_PATH}"
 )
 
 unzip -tq "${IPA_PATH}" >/dev/null || fail "Generated IPA failed zip integrity test"
-unzip -l "${IPA_PATH}" | grep -q "Payload/iFreeRDP.app/iFreeRDP" \
+unzip -l "${IPA_PATH}" | grep "Payload/iFreeRDP.app/iFreeRDP" >/dev/null \
   || fail "IPA archive structure invalid (missing Payload/iFreeRDP.app/iFreeRDP)"
 
 IPA_SIZE_BYTES="$(stat -f%z "${IPA_PATH}")"
