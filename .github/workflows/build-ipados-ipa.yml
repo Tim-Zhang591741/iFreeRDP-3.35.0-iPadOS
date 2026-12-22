@@ -7,12 +7,22 @@ on:
       - 'build/**'
   pull_request:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub-hosted macOS runner label'
+        required: false
+        default: 'macos-26-intel'
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-15-intel
+          - macos-latest
 
 jobs:
   build-ipa:
     name: Build & Verify iFreeRDP 3.35.0 (iPadOS arm64)
-    runs-on: macos-latest
-    timeout-minutes: 60
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 75
 
     steps:
       - name: Checkout builder repository
@@ -21,13 +31,34 @@ jobs:
       - name: Prepare macOS + Xcode toolchain
         run: |
           set -euo pipefail
-          echo "=== Available Xcode installations ==="
+          echo "=== Host & Available Xcode installations ==="
+          uname -a
           ls -d /Applications/Xcode*.app || true
+
+          XCODE_VER_MAJOR="$(xcodebuild -version | head -n1 | awk '{print $2}' | cut -d. -f1)"
+          if [[ "${XCODE_VER_MAJOR}" -lt 26 ]]; then
+            LATEST_XCODE26="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n1 || true)"
+            if [[ -n "${LATEST_XCODE26}" ]]; then
+              echo "Selecting ${LATEST_XCODE26}..."
+              sudo xcode-select -s "${LATEST_XCODE26}/Contents/Developer"
+            fi
+          fi
+
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
           xcrun --sdk iphoneos --show-sdk-version
 
-          brew install pkgconf autoconf automake libtool
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          MISSING_PKGS=()
+          command -v pkg-config >/dev/null 2>&1 || command -v pkgconf >/dev/null 2>&1 || MISSING_PKGS+=(pkgconf)
+          command -v autoconf >/dev/null 2>&1 || MISSING_PKGS+=(autoconf)
+          command -v automake >/dev/null 2>&1 || MISSING_PKGS+=(automake)
+          command -v glibtoolize >/dev/null 2>&1 || command -v libtoolize >/dev/null 2>&1 || MISSING_PKGS+=(libtool)
+          if [[ "${#MISSING_PKGS[@]}" -gt 0 ]]; then
+            echo "Installing missing build tools: ${MISSING_PKGS[*]}"
+            brew install "${MISSING_PKGS[@]}"
+          fi
 
           CMAKE_VER="$(cmake --version | head -n1 | awk '{print $3}')"
           echo "Preinstalled CMake: ${CMAKE_VER}"
