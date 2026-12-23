@@ -187,10 +187,11 @@ AVCODEC_BIN="${STAGE_APP}/Frameworks/avcodec.framework/avcodec"
 
 nm -gU "${FREERDP_BIN}" | grep "_avc420_decompress" >/dev/null || fail "_avc420_decompress missing from freerdp3"
 nm -gU "${FREERDP_BIN}" | grep "_avc444_decompress" >/dev/null || fail "_avc444_decompress missing from freerdp3"
+nm -gU "${FREERDP_BIN}" | grep "_freerdp_hevc_context_get_picture" >/dev/null || fail "HEVC decoder missing from freerdp3"
 strings "${FREERDP_BIN}" | grep "VideoToolbox" >/dev/null || fail "VideoToolbox H.264 subsystem missing from freerdp3"
 strings "${FREERDP_BIN}" | grep "libavcodec" >/dev/null || fail "FFmpeg libavcodec H.264 subsystem missing from freerdp3"
 strings "${AVCODEC_BIN}" | grep "h264" >/dev/null || fail "H.264 decoder missing from embedded FFmpeg avcodec"
-pass "H.264 codecs verified in binaries: avc444_decompress, avc420_decompress, VideoToolbox hardware decoder, and FFmpeg libavcodec H.264"
+pass "Codecs verified in binaries: avc444_decompress, avc420_decompress, HEVC, VideoToolbox hardware decoder, and FFmpeg libavcodec H.264"
 
 {
   echo ""
@@ -200,6 +201,9 @@ pass "H.264 codecs verified in binaries: avc444_decompress, avc420_decompress, V
   echo "=== Dynamic Link Graph (otool -L) ==="
   echo "${ALL_OTOOL}"
 } >> "${REPORT}"
+
+"$(dirname "$0")/check_metal_shaders.sh" "${FREERDP_SRC}" || fail "Metal shaders do not compile"
+pass "Metal shaders compile for iOS 15"
 
 # 7. Package SideStore-compatible IPA using ditto
 rm -f "${IPA_PATH}"

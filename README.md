@@ -30,6 +30,8 @@ To roll back, reinstall the native-touch build from commit `771d57a`.
 1. **Hardware H.264 & RDPGFX (`AVC444` + `AVC420`)**:
    - Enables direct Apple `VideoToolbox.framework` hardware H.264 decoding (`WITH_APPLE_VIDEOTOOLBOX=ON`) plus `FFmpeg 8.1` H.264 + `h264_videotoolbox` (`WITH_FFMPEG=ON`, `WITH_VIDEO_FFMPEG=ON`, `WITH_FFMPEG_HWACCEL=ON`, `WITH_SWSCALE=ON`).
    - Fixes FreeRDP 3.x `/gfx` CLI option generation in `RDPSession.m` so enabling `H264` negotiates **both `AVC444` (`v1` & `v2`) and `AVC420` (`AVC-mixed` + `Progressive` fallback)** simultaneously — required for seamless negotiation with Fedora `gnome-remote-desktop` (NVENC / VAAPI / software H.264).
+   - Offers H.265 (`HEVC` 4:2:0) on top of these when the iPad decodes it in hardware. Servers that do not know it keep using H.264. If HEVC pictures fail to decode three times in a row, the app reconnects once with H.264 only.
+   - Draws decoded `AVC420` and `HEVC420` pictures straight from the decoder's memory with Metal. Other codecs, and devices where this is not available, use the previous path through the CPU framebuffer.
 2. **Native iPad Pro `2752×2064` Retina Resolution & 120Hz ProMotion**:
    - Preserves the stock `iFreeRDP` UI, trackpad/mouse, hardware/on-screen keyboard, and bidirectional clipboard (`CLIPRDR`, including Split View / Stage Manager pasteboard observer).
    - Supports full `2752×2064` native Retina resolution both automatically (`Automatic` + dynamic `/disp` resize on rotation) and via explicit `2752x2064` / `2732x2048` / `2420x1668` / `2388x1668` presets.
@@ -37,8 +39,9 @@ To roll back, reinstall the native-touch build from commit `771d57a`.
 3. **First-Test Live Diagnostics HUD**:
    - Tap the **speedometer (`Stats`)** icon in the top session toolbar (toggle toolbar via 3-finger tap) to display a non-interactive pass-through HUD showing:
      - Active resolution & color depth (`2752x2064 (32bpp)`)
-     - Confirmed RDPGFX version (`GFX 107` / `104` / `81`), active codec (`AVC444v2` / `AVC444` / `AVC420` / `Progressive`), and active hardware decoder backend (`[VideoToolbox]` / `[libavcodec]`)
+     - Confirmed RDPGFX version (`GFX 107` / `104` / `81`), active codec (`HEVC420` / `AVC444v2` / `AVC444` / `AVC420` / `Progressive`), and active hardware decoder backend (`[VideoToolbox]` / `[libavcodec]`)
      - Real-time RX/TX bitrate (`Mbps` / `kbps`), cumulative RX traffic (`MB`), and RTT (`ms`)
-     - Decoded FPS, average/peak decode latency (`ms`), unacknowledged frame queue (`unack`), and per-codec frame counts (`444`, `420`, `prog`).
+     - Decoded FPS, average/peak decode latency (`ms`), unacknowledged frame queue (`unack`), and per-codec frame counts (`265`, `444`, `420`, `prog`).
+     - `direct`: pictures drawn without a copy through the CPU framebuffer.
 4. **SideStore Sideload Ready**:
    - All dynamic libraries are packaged as flat iOS `.framework` bundles under `Payload/iFreeRDP.app/Frameworks/` (no symlinks or `Versions/` directories), verified for pure `arm64` `IOS` platform, and ad-hoc signed ready for SideStore signing.
