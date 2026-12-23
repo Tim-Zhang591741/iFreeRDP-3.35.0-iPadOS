@@ -1,6 +1,6 @@
 # iFreeRDP V2 交接与下一步优化
 
-更新于 2026-12-23。**当前稳定基线为已装机的 iPad V2 和 Fedora 用户级 grd-flow 服务。** 后台返回两次均能恢复画面，长一些的那次发生了自动重连。下一步建议固定 V2，先补服务端基线，再单独测试拥塞时的帧率和码率控制。第二阶段尚未实施。
+更新于 2026-12-23。**当前稳定基线为已装机的 iPad V2 和 Fedora 用户级 grd-flow 服务。** 后台返回两次均能恢复画面，长一些的那次发生了自动重连。第二阶段的动态帧率和动态码率候选版已移除，未取得有效对照数据，服务端保持 grd-flow。结论见文末。
 
 ## 从哪里继续
 
@@ -66,13 +66,44 @@ journalctl --user -b -u "$unit" --no-pager | grep -E 'RDP.Flow|embedded cursor|C
 ```
 
 - 当前目录为 `~/.local/libexec/grd-flow/`，服务覆盖文件为 `~/.config/systemd/user/gnome-remote-desktop.service.d/95-flow.conf`。启动时检查 RPM 和候选程序。当前帧窗口为 2，未发送阈值 65,536 字节。该阈值不会硬性限制整个 Send-Q。
-- 维护说明在 `~/.local/share/grd-flow/maintenance/README.md`。现有 `~/.local/libexec/grd-flow/rollback` 会回退到更早的 grd-embedded 版本。下一版应单独备份当前可用的 grd-flow 二进制、配置和脚本，提供回到 grd-flow 的路径。使用独立候选目录、空闲切换、超时回退，先验证备用访问与回滚，再切换。
+- 维护说明在 `~/.local/share/grd-flow/maintenance/README.md`。现有 `~/.local/libexec/grd-flow/rollback` 会回退到更早的 grd-embedded 版本。grd-flow 的二进制、配置和脚本已备份到 `~/.local/share/grd-flow-backups/20261223-141909/`，其中 `restore.sh` 默认只做检查，加 `--apply` 才会恢复并重启服务，有活动连接时拒绝执行。下一版应提供回到 grd-flow 的路径。使用独立候选目录、空闲切换、超时回退，先验证备用访问与回滚，再切换。
 - 本地上一轮工作区为 `~/Documents/Codex/2026-12-22/new-chat/`。客户端仓库及源码在 `work/ios-fork/`、`work/v2/` 和 `work/v2-verify/`。服务端维护包在 `work/maintenance/`，源码在 `work/grd/source/`。另有 51.1 源码，勿与已部署版本混用。
 - 测试脚本在 `work/trial.py`、`work/pulse.py`、`work/results.py`、`work/v2measure/`，模拟测试在 `work/touch-test/v2/`。本地汇总为 `outputs/iFreeRDP-V2-vs-early.csv`。复测使用新的输出目录并检查停止标记、设备地址和分辨率。原始日志含网络标识，留在本机。不要提交凭据、私钥、地址或原始日志。
 
-## 第二阶段建议，尚未部署
+## 第二阶段结论，候选版已移除
 
-1. 固定 V2 和原生分辨率，先跑当前 grd-flow 基线。加入连续滚动、窗口拖动、阅读静止和前后台切换。每轮记录输入、链路类型、空闲 RTT、吞吐、Send-Q、notsent、重传和停手后恢复时间。用 Stats 补充客户端观测，Metal last 只覆盖提交至呈现。若要严格比较原生触控 V1 和 V2，需补做 V1 同条件采样。
-2. 从 `src/grd-hwaccel-nvidia.c`、`src/grd-rdp-dvc-graphics-pipeline.c` 和维护包的 `flow.patch` 入手。现有 NVENC 使用 VBR、目标质量 22，平均和最大码率字段为 0。参考 [NVENC 官方低延迟与码率控制指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/index.html)，先验证驱动能力，再试有上限的编码预算，保留原配置开关。
-3. 一次只改一个变量。先以实际队列和 RTT 增量调整发送预算与帧率，拥塞时快速缩减，恢复时缓慢增加。再评估低延迟编码参数、动态码率及静止后的文字清晰度补偿。限制补偿帧突发，确保末帧更新完整。暂缓 HEVC、AV1、独立 UDP 和完整零拷贝。
-4. 用交替多轮对照检查 P95 延迟、排队恢复时间、流量、清晰度和重连稳定性。确保 NVENC、触控、单光标、剪贴板及隐私保护无回归。没有可重复收益时保留当前稳定版。
+候选版在 grd-flow 上增加了按链路状态调整的单帧码率预算，以及停手后的清晰度补偿。它没有取得有效的 A/B 数据，不能判断有无收益，已从主机移除，代码未入库。iPad V2 和 grd-flow 均未因此改动。
+
+### grd-flow 基线
+
+2026-12-23 经 Tailscale，2752×2064，同一脚本三轮的中位数。滚动为 4 秒整窗文字滚动，拖动为 3 秒色块拖动。流量和排空时间含停手后约 3 秒。
+
+| 指标 | 滚动 | 拖动 |
+|---|---:|---:|
+| 下行，MB | 14.4 | 4.8 |
+| Send-Q 峰值，KB | 1178 | 336 |
+| 未发送峰值，KB | 732 | 51 |
+| TCP 平滑 RTT 中位 / P95，ms | 107 / 143 | 54 / 80 |
+| 停手后 Send-Q 降至 10 KB 以下，秒 | 1.75 | 0.19 |
+
+连接的最小 RTT 约 20 ms，因此连续滚动时存在明显排队。此处负载与前文 V2 对照不同，两组数字不能直接比较。
+
+### NVENC 实测行为
+
+用独立进程编码合成滚动文字得到，参数与 GRD 51.0 的会话一致，驱动 620.85.02。
+
+- 运行中可重配置码率、VBV 和码率控制模式，不会触发 IDR。
+- GRD 使用的旧预设不支持两遍编码，重配置会被拒绝。
+- 只给现有 VBR 加上限时，QP 每帧约变化一级，画质骤降而预算大多用不完。CBR 加最低 QP 22 更合适。
+- 单帧预算只是目标值。240、120、64、32 KiB 四档的平均帧大小为预算的 0.94、1.17、1.44、1.56 倍，单帧最高 2.92 倍。
+- CBR 下静止画面每帧只改善一到两级 QP。补偿需改用固定 QP 逐次降低，每次等队列排空。整屏文字单次补偿最大约 400 KB，仍需限制突发。
+
+### 重新开始时
+
+1. 固定 V2 和原生分辨率，用上述脚本复测基线，再补充阅读静止、前后台切换和弱网。Metal last 只覆盖提交至呈现。若要严格比较原生触控 V1 和 V2，需补做 V1 同条件采样。
+2. 一次只改一个变量，在同一连接内交替开关，至少四轮，比较 P95 延迟、排队恢复时间、流量、清晰度和重连稳定性。确保 NVENC、触控、单光标、剪贴板及隐私保护无回归。没有可重复收益时保留 grd-flow。
+3. 测量前确认桌面已解锁、iFreeRDP 在前台且下行流量在增长。曾有一次 A/B 全程没有画面传输，八轮数据全部无效。
+4. 切换脚本等待连接断开和隐私标记清除后才重启服务，曾等待约 9 分钟，具体条件未确认。应在日志中写明正在等待的条件。
+5. 暂缓 HEVC、AV1、独立 UDP 和完整零拷贝。
+
+可参考 [Selkies 的拥塞控制](https://github.com/selkies-project/selkies)、[KRdp 的 VideoStream](https://invent.kde.org/plasma/krdp) 和 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/index.html)，复用代码前核对许可证。基线脚本、探针和结果留在本机 `~/Documents/Claude/ifreerdp-phase2/`。
