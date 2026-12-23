@@ -1,6 +1,6 @@
 # iFreeRDP V2 交接与下一步优化
 
-更新于 2026-12-23。**当前稳定基线为已装机的 iPad V2 和 Fedora 用户级 grd-flow 服务。** 后台返回两次均能恢复画面，长一些的那次发生了自动重连。第二阶段的动态帧率和动态码率候选版已移除，未取得有效对照数据，服务端保持 grd-flow。结论见文末。
+更新于 2026-12-23。**当前版本为已装机的 iPad V2 和 Fedora 用户级 grd-v3 服务，服务端回滚点为 grd-flow。** 后台返回两次均能恢复画面，长一些的那次发生了自动重连。grd-v3 在 grd-flow 上更换了 NVENC 预设，编码耗时约减半，连续滚动时的网络排队没有改善。第二阶段的动态帧率和动态码率候选版已移除，未取得有效对照数据。
 
 ## 从哪里继续
 
@@ -62,13 +62,64 @@ unit=gnome-remote-desktop.service
 readlink "/proc/$(systemctl --user show -p MainPID --value "$unit")/exe"
 ss -tin 'sport = :3389'
 gdctl show
-journalctl --user -b -u "$unit" --no-pager | grep -E 'RDP.Flow|embedded cursor|CapsAdvertise|RDP.INPUT' | tail
+journalctl --user -b -u "$unit" --no-pager | grep -E 'RDP.Flow|NVENC|embedded cursor|CapsAdvertise|RDP.INPUT' | tail
 ```
 
-- 当前目录为 `~/.local/libexec/grd-flow/`，服务覆盖文件为 `~/.config/systemd/user/gnome-remote-desktop.service.d/95-flow.conf`。启动时检查 RPM 和候选程序。当前帧窗口为 2，未发送阈值 65,536 字节。该阈值不会硬性限制整个 Send-Q。
-- 维护说明在 `~/.local/share/grd-flow/maintenance/README.md`。现有 `~/.local/libexec/grd-flow/rollback` 会回退到更早的 grd-embedded 版本。grd-flow 的二进制、配置和脚本已备份到 `~/.local/share/grd-flow-backups/20261223-141909/`，其中 `restore.sh` 默认只做检查，加 `--apply` 才会恢复并重启服务，有活动连接时拒绝执行。下一版应提供回到 grd-flow 的路径。使用独立候选目录、空闲切换、超时回退，先验证备用访问与回滚，再切换。
+- 当前目录为 `~/.local/libexec/grd-v3/`，服务覆盖文件为 `~/.config/systemd/user/gnome-remote-desktop.service.d/96-v3.conf`。帧窗口为 2，未发送阈值 65,536 字节。该阈值不会硬性限制整个 Send-Q。
+- 启动时检查 RPM 版本和候选程序，不通过就交给 grd-flow 的启动脚本。异常退出会写入 `disabled` 标记，下次启动同样使用 grd-flow。因此不要删除 `~/.local/libexec/grd-flow/` 和 `95-flow.conf`。系统升级 gnome-remote-desktop 或 freerdp-libs 后 V3 会自动停用，需按新版本重建。
+- 回到 grd-flow：运行 `~/Documents/Claude/ifreerdp-v3/v3-back.sh` 或 `~/.local/libexec/grd-v3/rollback`，再断开 iPad 约 15 秒。切换只在连接断开后进行。`~/.local/libexec/grd-flow/rollback` 会回退到更早的 grd-embedded 版本。
+- grd-flow 的二进制、配置和脚本已备份到 `~/.local/share/grd-flow-backups/20261223-141909/`，其中 `restore.sh` 默认只做检查，加 `--apply` 才会恢复并重启服务，有活动连接时拒绝执行。grd-flow 的维护说明在 `~/.local/share/grd-flow/maintenance/README.md`。
+- V3 的补丁、重建说明和测试在 `~/Documents/Claude/ifreerdp-v3/source/`，部署文件在同级 `deploy/`。编译依赖在 `~/Documents/Claude/ifreerdp-phase2/overlay/`。下一版沿用独立候选目录、空闲切换和超时回退，先验证备用访问与回滚，再切换。
 - 本地上一轮工作区为 `~/Documents/Codex/2026-12-22/new-chat/`。客户端仓库及源码在 `work/ios-fork/`、`work/v2/` 和 `work/v2-verify/`。服务端维护包在 `work/maintenance/`，源码在 `work/grd/source/`。另有 51.1 源码，勿与已部署版本混用。
 - 测试脚本在 `work/trial.py`、`work/pulse.py`、`work/results.py`、`work/v2measure/`，模拟测试在 `work/touch-test/v2/`。本地汇总为 `outputs/iFreeRDP-V2-vs-early.csv`。复测使用新的输出目录并检查停止标记、设备地址和分辨率。原始日志含网络标识，留在本机。不要提交凭据、私钥、地址或原始日志。
+
+## V3：低延迟 NVENC 预设
+
+### 改动
+
+- 编码会话由驱动默认的旧预设改为 P4 加 `NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY`，明确关闭两遍编码、前瞻和 AQ。VBR、目标质量 22、无限 GOP 和颜色信息不变。预设不可用时自动改回原参数。
+- 发送忙时的重试间隔由 10 ms 改为 3 ms，最多两帧在途不变。
+- 参数由 `~/.local/libexec/grd-v3/` 下的 `preset`（1 到 4）和 `retry-ms`（1 到 10）决定，断开重连不会重新读取，需重启服务。
+- 运行时开关位于 `$XDG_RUNTIME_DIR`：`grd-v3-off` 存在时使用 grd-flow 的参数，`grd-v3-trace` 存在时逐帧记录等待、准备、编码和发送耗时。驱动不支持运行中更换预设，切换会重建编码器并产生一个 IDR。
+
+### 预设对比
+
+用独立进程编码合成滚动文字，2752×2112，驱动 620.85.02。大小相对于旧预设，QP 固定为 26。
+
+| 参数 | 编码中位，ms | 快滚 / 慢滚大小 |
+|---|---:|---:|
+| 旧默认预设 | 9.4 | 基准 |
+| P2 | 2.7 | +21.0% / +4.9% |
+| P3 | 4.9 | +26.7% / +1.6% |
+| P4 | 4.9 | +0.3% / +0.1% |
+| P4，参考帧限制为 1 | 4.9 | +30.7% / +3.4% |
+
+- 参考帧数保持驱动默认值。限制为 1 不会加快编码，却会明显增大滚动画面。
+- 参考帧限制为 1 时另测过两组：P1 在滚动时的帧大小超过旧预设十倍，P4 加高质量 tuning 与旧预设一样慢。
+- 每帧注册和映射输入缓冲共约 0.17 ms，不值得缓存。
+- 比较压缩率时，每组参数都要新建会话并从首帧起使用相同 QP。接在 VBR 之后测量会计入补画质的数据。
+
+### 同一连接 A/B
+
+2026-12-23 经 Tailscale，交替测量五轮 grd-flow 参数和四轮 V3，取各轮的中位数。延迟指服务端取得画面至收到客户端帧确认。
+
+| 场景 | 指标 | grd-flow 参数 | V3 |
+|---|---|---:|---:|
+| 打字 | 编码中位，ms | 7.5 | 4.0 |
+| 打字 | 延迟中位 / P95，ms | 44.8 / 66.0 | 40.7 / 67.4 |
+| 拖动 | 编码中位，ms | 7.9 | 4.1 |
+| 拖动 | 延迟中位 / P95，ms | 92.9 / 151.7 | 91.2 / 122.2 |
+| 拖动 | 平均帧，KB | 64.9 | 66.5 |
+| 滚动 | 编码中位，ms | 9.3 | 4.4 |
+| 滚动 | 延迟中位 / P95，ms | 246 / 371 | 253 / 363 |
+| 滚动 | 平均帧，KB | 442 | 450 |
+
+- 预定标准为 P95 延迟稳定降低至少 3 ms 且帧大小增加不超过 5%。只有拖动满足。编码耗时在三种场景的每一轮都更低，且未发现确定的退步，因此决定保留。
+- 滚动延迟主要由帧大小决定，相关系数约 0.9，编码省下的时间被网络排队抵消。各轮滚动内容不完全相同，帧大小逐轮配对的中位差为 +11.8%，受一轮偏小的对照影响，不能完全排除略有增大。
+- 拖动和滚动时的发送等待没有缩短，看不出 3 ms 重试间隔的单独收益。
+- 尚待在日常使用中确认清晰度、剪贴板、断开锁屏和长时间重连。
+
+测量脚本 `measure.py`、探针和结果留在本机 `~/Documents/Claude/ifreerdp-v3/`。
 
 ## 第二阶段结论，候选版已移除
 
@@ -93,17 +144,18 @@ journalctl --user -b -u "$unit" --no-pager | grep -E 'RDP.Flow|embedded cursor|C
 用独立进程编码合成滚动文字得到，参数与 GRD 51.0 的会话一致，驱动 620.85.02。
 
 - 运行中可重配置码率、VBV 和码率控制模式，不会触发 IDR。
-- GRD 使用的旧预设不支持两遍编码，重配置会被拒绝。
+- grd-flow 使用的旧预设不支持两遍编码，重配置会被拒绝。
 - 只给现有 VBR 加上限时，QP 每帧约变化一级，画质骤降而预算大多用不完。CBR 加最低 QP 22 更合适。
 - 单帧预算只是目标值。240、120、64、32 KiB 四档的平均帧大小为预算的 0.94、1.17、1.44、1.56 倍，单帧最高 2.92 倍。
 - CBR 下静止画面每帧只改善一到两级 QP。补偿需改用固定 QP 逐次降低，每次等队列排空。整屏文字单次补偿最大约 400 KB，仍需限制突发。
 
-### 重新开始时
+### 下一步
 
 1. 固定 V2 和原生分辨率，用上述脚本复测基线，再补充阅读静止、前后台切换和弱网。Metal last 只覆盖提交至呈现。若要严格比较原生触控 V1 和 V2，需补做 V1 同条件采样。
-2. 一次只改一个变量，在同一连接内交替开关，至少四轮，比较 P95 延迟、排队恢复时间、流量、清晰度和重连稳定性。确保 NVENC、触控、单光标、剪贴板及隐私保护无回归。没有可重复收益时保留 grd-flow。
+2. 一次只改一个变量，在同一连接内交替开关，至少四轮，比较 P95 延迟、排队恢复时间、流量、清晰度和重连稳定性。确保 NVENC、触控、单光标、剪贴板及隐私保护无回归。没有可重复收益时保留当前版本。
 3. 测量前确认桌面已解锁、iFreeRDP 在前台且下行流量在增长。曾有一次 A/B 全程没有画面传输，八轮数据全部无效。
 4. 切换脚本等待连接断开和隐私标记清除后才重启服务，曾等待约 9 分钟，具体条件未确认。应在日志中写明正在等待的条件。
-5. 暂缓 HEVC、AV1、独立 UDP 和完整零拷贝。
+5. 连续滚动的瓶颈是每帧约 450 KB 的传输量。后续应优先减少滚动时的数据量或排队，继续缩短编码时间收益有限。
+6. 暂缓 HEVC、AV1、独立 UDP 和完整零拷贝。
 
 可参考 [Selkies 的拥塞控制](https://github.com/selkies-project/selkies)、[KRdp 的 VideoStream](https://invent.kde.org/plasma/krdp) 和 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/index.html)，复用代码前核对许可证。基线脚本、探针和结果留在本机 `~/Documents/Claude/ifreerdp-phase2/`。
