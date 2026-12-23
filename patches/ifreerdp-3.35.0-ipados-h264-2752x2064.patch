@@ -22,7 +22,7 @@ index dd9cff2..1d052b0 100644
  
  - (id)initWithNibName:(NSString *)nibNameOrNil
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index e16ddee..f006d1c 100644
+index e16ddee..93e2cc2 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
 @@ -53,6 +53,35 @@
@@ -115,7 +115,15 @@ index e16ddee..f006d1c 100644
  	// init keyboard toolbar
  	_keyboard_toolbar = [[RDPKeyboardToolbarView alloc] initWithTarget:self];
  	[_dummy_textfield setInputAccessoryView:_keyboard_toolbar];
-@@ -189,6 +258,8 @@
+@@ -148,6 +217,7 @@
+ 
+ 	// init gesture recognizers
+ 	[self initGestureRecognizers];
++	[self sessionTouchAvailabilityChanged:_session];
+ 
+ 	// hide session toolbar
+ 	[_session_toolbar
+@@ -189,6 +259,8 @@
  	}
  	else
  		[self centerSessionViewInViewport];
@@ -124,7 +132,15 @@ index e16ddee..f006d1c 100644
  }
  
  - (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)interfaceOrientation
-@@ -306,6 +377,7 @@
+@@ -288,6 +360,7 @@
+ - (void)viewWillDisappear:(BOOL)animated
+ {
+ 	[super viewWillDisappear:animated];
++	[_session_view cancelRemoteTouches];
+ 	if (_mouse_drag_active)
+ 		[self sendMouseButtonEvent:GetLeftMouseButtonClickEvent(NO)];
+ 	_mouse_drag_active = NO;
+@@ -306,6 +379,7 @@
  
  	// hide toolbar and keyboard
  	[self showSessionToolbar:NO];
@@ -132,7 +148,7 @@ index e16ddee..f006d1c 100644
  	[_dummy_textfield resignFirstResponder];
  }
  
-@@ -313,10 +385,12 @@
+@@ -313,10 +387,12 @@
  {
  	// remove any observers
  	[[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -145,7 +161,15 @@ index e16ddee..f006d1c 100644
  	[_advanced_keyboard_view release];
  	[_keyboard_toolbar release];
  	[_sent_text release];
-@@ -519,11 +593,19 @@
+@@ -472,6 +548,7 @@
+ 
+ - (void)sessionWillReconnect:(RDPSession *)session
+ {
++	[_session_view cancelRemoteTouches];
+ 	(void)session;
+ 	[self showConnectingViewWithText:NSLocalizedString(
+ 	                                     @"Reconnecting",
+@@ -519,11 +596,19 @@
  	                                           object:nil];
  	[self hardwareKeyboardChanged:nil];
  
@@ -166,7 +190,7 @@ index e16ddee..f006d1c 100644
  	[self localClipboardChanged:nil];
  
  	// ios can suspends the app soon after it switched to the background and may then take its
-@@ -542,6 +624,7 @@
+@@ -542,6 +627,7 @@
  	// not on every bitmap change: with dynamic resolution that happens whenever the view resizes
  	[_session setToolbarVisible:YES];
  	[self showSessionToolbar:[_session toolbarVisible]];
@@ -174,7 +198,26 @@ index e16ddee..f006d1c 100644
  
  	// check if session settings changed ...
  	// The 2nd width check is to ignore changes in resolution settings due to the RDVH display bug
-@@ -576,6 +659,7 @@
+@@ -567,8 +653,18 @@
+ 	}
+ }
+ 
++- (void)sessionTouchAvailabilityChanged:(RDPSession *)session
++{
++	[_session_view cancelRemoteTouches];
++	BOOL native = [session nativeTouchAvailable];
++	[_session_scrollview setDelaysContentTouches:!native];
++	[[_session_scrollview panGestureRecognizer] setEnabled:!native];
++	[[_session_scrollview pinchGestureRecognizer] setEnabled:!native];
++}
++
+ - (void)sessionWillDisconnect:(RDPSession *)session
+ {
++	[_session_view cancelRemoteTouches];
+ }
+ 
+ - (void)sessionDidDisconnect:(RDPSession *)session
+@@ -576,6 +672,7 @@
  	[self hideConnectingView];
  	[self endBackgroundTask];
  	[self cancelRemoteResize];
@@ -182,6 +225,58 @@ index e16ddee..f006d1c 100644
  
  	// return to bookmark list
  	[[self navigationController] popViewControllerAnimated:YES];
+@@ -583,6 +680,7 @@
+ 
+ - (void)sessionBitmapContextWillChange:(RDPSession *)session
+ {
++	[_session_view cancelRemoteTouches];
+ 	[_session_view prepareForBitmapContextChange];
+ 
+ 	// calc new view frame
+@@ -606,7 +704,6 @@
+ {
+ 	// associate view with session
+ 	[_session_view setSession:session];
+-	[_session_view setDefaultRemoteCursor];
+ 	if (!_has_cursor_view_position)
+ 		(void)[self currentCursorViewPosition];
+ 
+@@ -622,7 +719,6 @@
+ - (void)session:(RDPSession *)session didSetRemoteCursor:(RDPCursor *)cursor
+ {
+ 	(void)session;
+-	[_session_view setRemoteCursor:cursor];
+ 
+ 	if (!_has_user_moved_cursor &&
+ 	    (!_has_cursor_view_position || CGPointEqualToPoint(_cursor_view_position, CGPointZero)))
+@@ -644,19 +740,6 @@
+ 
+ 	_cursor_view_position = viewPosition;
+ 	_has_cursor_view_position = YES;
+-	[_session_view setRemoteCursorPosition:viewPosition];
+-}
+-
+-- (void)sessionDidHideRemoteCursor:(RDPSession *)session
+-{
+-	(void)session;
+-	[_session_view hideRemoteCursor];
+-}
+-
+-- (void)sessionDidSetDefaultRemoteCursor:(RDPSession *)session
+-{
+-	(void)session;
+-	[_session_view setDefaultRemoteCursor];
+ }
+ 
+ - (void)session:(RDPSession *)session didChangeRemoteClipboardText:(NSString *)text
+@@ -992,6 +1075,7 @@
+ 
+ - (void)applicationDidEnterBackground:(NSNotification *)notification
+ {
++	[_session_view cancelRemoteTouches];
+ 	// keeps the connection alive for a short visit to another app
+ 	// after a longer one the session will reconnect
+ 	[self endBackgroundTask];
 @@ -1150,20 +1234,45 @@
  
  - (void)handleScroll:(UIPanGestureRecognizer *)gesture
@@ -233,7 +328,73 @@ index e16ddee..f006d1c 100644
  }
  
  - (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction
-@@ -1718,4 +1827,81 @@
+@@ -1180,6 +1289,10 @@
+ 	    [(UIPanGestureRecognizer *)gestureRecognizer allowedScrollTypesMask] != 0)
+ 		return NO;
+ 
++	// Do not synthesize a second mouse click or drag for a native finger.
++	if (touch.type == UITouchTypeDirect && [_session nativeTouchAvailable])
++		return NO;
++
+ 	_pointer_is_indirect = ([touch type] == UITouchTypeIndirectPointer);
+ 
+ 	// the long press maps to a right-click / drag for touch input, which a connected
+@@ -1520,6 +1633,7 @@
+ 	    initWithTarget:self
+ 	            action:@selector(handleDoubleLongPress:)] autorelease];
+ 	[doubleLongPressRecognizer setNumberOfTouchesRequired:2];
++	[doubleLongPressRecognizer setDelegate:self];
+ 	[doubleLongPressRecognizer setMinimumPressDuration:0.3];
+ 
+ 	// 3 finger, single tap gesture for showing/hiding the toolbar
+@@ -1530,7 +1644,7 @@
+ 	[single3FingersTapRecognizer setNumberOfTouchesRequired:3];
+ 	[singleTapRecognizer requireGestureRecognizerToFail:longPressRecognizer];
+ 
+-	// Reserve one finger for the mouse; two fingers still pan/zoom the viewport.
++	// Local pan/zoom is only used without RDPEI.
+ 	[[_session_scrollview panGestureRecognizer] setMinimumNumberOfTouches:2];
+ 
+ 	// add gestures to scroll view
+@@ -1543,7 +1657,7 @@
+ 	[_session_scrollview addGestureRecognizer:doubleLongPressRecognizer];
+ 	[_session_scrollview addGestureRecognizer:single3FingersTapRecognizer];
+ 
+-	// Hide the system pointer over the session so only the remote cursor is visible.
++	// Keep the iPadOS pointer hidden over the embedded GNOME pointer.
+ 	UIPointerInteraction *pointerInteraction =
+ 	    [[[UIPointerInteraction alloc] initWithDelegate:self] autorelease];
+ 	[_session_view addInteraction:pointerInteraction];
+@@ -1627,9 +1741,7 @@
+ 		_cursor_view_position = CGPointMake(MAX(viewSize.width - 1.0, 0.0) * 0.5,
+ 		                                    MAX(viewSize.height - 1.0, 0.0) * 0.5);
+ 		_has_cursor_view_position = YES;
+-		[_session_view setRemoteCursorPosition:_cursor_view_position];
+ 	}
+-	[_session_view showRemoteCursor];
+ 
+ 	return _cursor_view_position;
+ }
+@@ -1648,8 +1760,6 @@
+ 	_has_cursor_view_position = YES;
+ 	_has_user_moved_cursor = YES;
+ 
+-	// Local prediction keeps the cursor responsive while the RDP event is in flight.
+-	[_session_view setRemoteCursorPosition:position];
+ 	[self handleMouseMoveForPosition:position];
+ }
+ 
+@@ -1660,9 +1770,6 @@
+ 	_has_cursor_view_position = YES;
+ 	_has_user_moved_cursor = YES;
+ 
+-	// Local prediction keeps the cursor responsive while the RDP event is in flight.
+-	[_session_view setRemoteCursorPosition:position];
+-	[_session_view showRemoteCursor];
+ 	[self handleMouseMoveForPosition:position];
+ }
+ 
+@@ -1718,4 +1825,81 @@
  	                                         : (IsPad() ? 320.0 : 290.0);
  }
  
@@ -315,6 +476,119 @@ index e16ddee..f006d1c 100644
 +}
 +
  @end
+diff --git a/client/iOS/FreeRDP/ios_freerdp.h b/client/iOS/FreeRDP/ios_freerdp.h
+index 7b29d58..d8d4e8f 100644
+--- a/client/iOS/FreeRDP/ios_freerdp.h
++++ b/client/iOS/FreeRDP/ios_freerdp.h
+@@ -17,6 +17,7 @@
+ #import <winpr/clipboard.h>
+ #import <freerdp/client/cliprdr.h>
+ #import <freerdp/client/disp.h>
++#import <freerdp/client/rdpei.h>
+ 
+ @class RDPSession, RDPSessionView;
+ 
+@@ -40,6 +41,7 @@ typedef struct mf_context
+ 	CliprdrClientContext *cliprdr;
+ 	UINT32 clipboardCapabilities;
+ 
++	RdpeiClientContext *rdpei;
+ 	DispClientContext *disp;
+ 	BOOL dispActivated;
+ } mfContext;
+diff --git a/client/iOS/FreeRDP/ios_freerdp.m b/client/iOS/FreeRDP/ios_freerdp.m
+index d43b8b8..702ec23 100644
+--- a/client/iOS/FreeRDP/ios_freerdp.m
++++ b/client/iOS/FreeRDP/ios_freerdp.m
+@@ -42,6 +42,19 @@ typedef struct
+ 
+ #pragma mark Connection helpers
+ 
++static void ios_set_touch_channel(mfContext *afc, RdpeiClientContext *channel)
++{
++	RDPSession *session = afc->mfi->session;
++	@synchronized(session)
++	{
++		afc->rdpei = channel;
++	}
++	BOOL enabled = channel != NULL;
++	dispatch_async(dispatch_get_main_queue(), ^{
++	    [session setNativeTouchAvailable:enabled];
++	});
++}
++
+ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConnectedEventArgs *e)
+ {
+ 	WLog_INFO(TAG, "ios_OnChannelConnectedEventHandler, channel %s", e->name);
+@@ -78,6 +91,8 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
+ 	{
+ 		ios_disp_init(afc, (DispClientContext *)e->pInterface);
+ 	}
++	else if (strcmp(e->name, RDPEI_DVC_CHANNEL_NAME) == 0)
++		ios_set_touch_channel(afc, (RdpeiClientContext *)e->pInterface);
+ }
+ 
+ static void ios_OnChannelDisconnectedEventHandler(void *context,
+@@ -116,6 +131,8 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
+ 	{
+ 		ios_disp_uninit(afc, (DispClientContext *)e->pInterface);
+ 	}
++	else if (strcmp(e->name, RDPEI_DVC_CHANNEL_NAME) == 0)
++		ios_set_touch_channel(afc, NULL);
+ }
+ 
+ static BOOL ios_pre_connect(freerdp *instance)
+@@ -134,6 +151,9 @@ static BOOL ios_pre_connect(freerdp *instance)
+ 	                               Password && (Password && (strlen(Password) > 0))))
+ 		return FALSE;
+ 
++	if (!freerdp_settings_set_bool(settings, FreeRDP_MultiTouchInput, TRUE))
++		return FALSE;
++
+ 	if (!freerdp_settings_set_bool(settings, FreeRDP_GrabMouse, TRUE))
+ 		return FALSE;
+ 
+diff --git a/client/iOS/FreeRDP/ios_freerdp_events.m b/client/iOS/FreeRDP/ios_freerdp_events.m
+index 2d9b6c2..1954e23 100644
+--- a/client/iOS/FreeRDP/ios_freerdp_events.m
++++ b/client/iOS/FreeRDP/ios_freerdp_events.m
+@@ -76,7 +76,35 @@ static BOOL ios_events_handle_event(mfInfo *mfi, NSDictionary *event_description
+ 	input = instance->context->input;
+ 	WINPR_ASSERT(input);
+ 
+-	if ([event_type isEqualToString:@"mouse"])
++	if ([event_type isEqualToString:@"touch"])
++	{
++		// Serialize channel lifetime with DVC callbacks. UIKit only writes to the event pipe.
++		@synchronized(mfi->session)
++		{
++			RdpeiClientContext *rdpei = mfi->context->rdpei;
++			if (!rdpei)
++				return TRUE;
++
++			NSString *phase = event_description[@"phase"];
++			pcRdpeiTouchEvent sendTouch = NULL;
++			if ([phase isEqualToString:@"down"])
++				sendTouch = rdpei->TouchBegin;
++			else if ([phase isEqualToString:@"move"])
++				sendTouch = rdpei->TouchUpdate;
++			else if ([phase isEqualToString:@"up"])
++				sendTouch = rdpei->TouchEnd;
++			else if ([phase isEqualToString:@"cancel"])
++				sendTouch = rdpei->TouchCancel;
++
++			INT32 contactId = -1;
++			if (!sendTouch ||
++			    sendTouch(rdpei, [event_description[@"finger"] intValue],
++			              [event_description[@"x"] intValue], [event_description[@"y"] intValue],
++			              &contactId) != CHANNEL_RC_OK || contactId < 0)
++				NSLog(@"RDPEI %@ failed", phase);
++		}
++	}
++	else if ([event_type isEqualToString:@"mouse"])
+ 	{
+ 		if (!input->MouseEvent(input,
+ 		                       [[event_description objectForKey:@"flags"] unsignedShortValue],
 diff --git a/client/iOS/Misc/Utils.m b/client/iOS/Misc/Utils.m
 index a88879f..1d447da 100644
 --- a/client/iOS/Misc/Utils.m
@@ -331,10 +605,26 @@ index a88879f..1d447da 100644
  	return array;
  }
 diff --git a/client/iOS/Models/RDPSession.h b/client/iOS/Models/RDPSession.h
-index f49df81..8e054b9 100644
+index f49df81..53663e2 100644
 --- a/client/iOS/Models/RDPSession.h
 +++ b/client/iOS/Models/RDPSession.h
-@@ -131,4 +131,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -26,6 +26,7 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ // protocol for session notifications
+ @protocol RDPSessionDelegate <NSObject>
+ @optional
++- (void)sessionTouchAvailabilityChanged:(RDPSession *)session;
+ - (void)session:(RDPSession *)session didFailToConnect:(int)reason;
+ - (void)sessionWillConnect:(RDPSession *)session;
+ - (void)sessionDidConnect:(RDPSession *)session;
+@@ -78,6 +79,7 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ @property(readonly) ComputerBookmark *bookmark;
+ @property(assign) id<RDPSessionDelegate> delegate;
+ @property(assign) BOOL toolbarVisible;
++@property(nonatomic, assign) BOOL nativeTouchAvailable;
+ @property(readonly) CGContextRef bitmapContext;
+ @property(readonly) NSCondition *uiRequestCompleted;
+ 
+@@ -131,4 +133,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  // returns the session's name (usually the label of the bookmark the session was created with)
  - (NSString *)sessionName;
  
@@ -346,7 +636,7 @@ index f49df81..8e054b9 100644
 +
  @end
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index 44048ef..cd3c60e 100644
+index 44048ef..56ba07f 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
 @@ -12,6 +12,11 @@
@@ -420,7 +710,23 @@ index 44048ef..cd3c60e 100644
  
  	if (!addArgument(&argc, &argv, "/cache:bitmap:on,glyph:on"))
  		goto out_free;
-@@ -485,6 +511,160 @@ out_free:
+@@ -392,6 +418,15 @@ out_free:
+ #pragma mark -
+ #pragma mark Input events
+ 
++@synthesize nativeTouchAvailable = _nativeTouchAvailable;
++
++- (void)setNativeTouchAvailable:(BOOL)available
++{
++	_nativeTouchAvailable = available;
++	if ([[self delegate] respondsToSelector:@selector(sessionTouchAvailabilityChanged:)])
++		[[self delegate] sessionTouchAvailabilityChanged:self];
++}
++
+ - (void)sendInputEvent:(NSDictionary *)eventDescriptor
+ {
+ 	if ([self mfi]->connection_state == TSXConnectionConnected)
+@@ -485,6 +520,161 @@ out_free:
  	return _name;
  }
  
@@ -568,11 +874,12 @@ index 44048ef..cd3c60e 100644
 +	const double totalRxMB = (double)rxBytes / (1024.0 * 1024.0);
 +
 +	return [NSString
-+	    stringWithFormat:@"%ux%u (%ubpp) | GFX %s | %s%@\n"
++	    stringWithFormat:@"%ux%u (%ubpp) | GFX %s | %s%@ | %@\n"
 +	                     @"RX %.2f Mbps (%.1f MB) | TX %.0f kbps | RTT %llu ms\n"
 +	                     @"%.1f fps | dec %.2f/%.2f ms | unack %llu | 444:%llu 420:%llu prog:%llu",
 +	                     width, height, bpp, capsStr ? capsStr : "?", primaryCodecLabel,
-+	                     backendPart, rxMbps, totalRxMB, txKbps, (unsigned long long)rttMs, fps,
++	                     backendPart, self.nativeTouchAvailable ? @"RDPEI" : @"Mouse",
++	                     rxMbps, totalRxMB, txKbps, (unsigned long long)rttMs, fps,
 +	                     avgDecodeMs, maxDecodeMs, (unsigned long long)framesUnack,
 +	                     (unsigned long long)(cntAvc444 + cntAvc444v2),
 +	                     (unsigned long long)cntAvc420, (unsigned long long)cntProg];
@@ -581,11 +888,190 @@ index 44048ef..cd3c60e 100644
  @end
  
  #pragma mark -
+diff --git a/client/iOS/Views/RDPSessionView.h b/client/iOS/Views/RDPSessionView.h
+index 722bccc..b35f035 100644
+--- a/client/iOS/Views/RDPSessionView.h
++++ b/client/iOS/Views/RDPSessionView.h
+@@ -11,8 +11,6 @@
+ #import <UIKit/UIKit.h>
+ #import "RDPSession.h"
+ 
+-@class RDPCursor;
+-
+ @interface RDPSessionView : UIView
+ {
+ 	RDPSession *_session;
+@@ -23,10 +21,6 @@
+ - (void)setSession:(RDPSession *)session;
+ - (void)prepareForBitmapContextChange;
+ - (void)setNeedsDisplayInRemoteRect:(CGRect)rect;
+-- (void)setRemoteCursor:(RDPCursor *)cursor;
+-- (void)setRemoteCursorPosition:(CGPoint)position;
+-- (void)showRemoteCursor;
+-- (void)hideRemoteCursor;
+-- (void)setDefaultRemoteCursor;
++- (void)cancelRemoteTouches;
+ 
+ @end
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 71f36d9..773e206 100644
+index 71f36d9..6d82f9f 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
-@@ -224,7 +224,10 @@
+@@ -9,7 +9,6 @@
+  */
+ 
+ #import "RDPSessionView.h"
+-#import "RDPCursor.h"
+ #import "RDPKeyboard.h"
+ 
+ #include <winpr/wtypes.h>
+@@ -40,9 +39,11 @@
+ 	CGRect _pendingDirtyRect;
+ 	BOOL _hasPendingDirtyRect;
+ 	CGSize _drawableSize;
+-	UIImageView *_cursorImageView;
+-	CGPoint _cursorPosition;
+-	CGPoint _cursorHotspot;
++	// Keep each external ID stable until up/cancel, even when fingers cross.
++	UITouch *_fingers[2];
++	int _fingerIDs[2];
++	int _nextFingerID;
++	CGPoint _lastPoints[2];
+ }
+ 
+ - (void)configureMetal;
+@@ -100,64 +101,94 @@
+ 	_pendingDirtyRect = CGRectNull;
+ 	_hasPendingDirtyRect = NO;
+ 	_drawableSize = CGSizeZero;
+-	_cursorPosition = CGPointZero;
+-	_cursorHotspot = CGPointZero;
+-	_cursorImageView = [[UIImageView alloc] initWithFrame:CGRectZero];
+-	[_cursorImageView setUserInteractionEnabled:NO];
+-	[_cursorImageView setContentMode:UIViewContentModeTopLeft];
+-	[[_cursorImageView layer] setMagnificationFilter:kCAFilterNearest];
+-	[[_cursorImageView layer] setMinificationFilter:kCAFilterNearest];
+-	[_cursorImageView setHidden:YES];
+-	[self addSubview:_cursorImageView];
++	// GNOME embeds the pointer in the video. Do not add a local cursor layer.
++	[self setMultipleTouchEnabled:YES];
+ 	[self configureMetal];
+ }
+ 
+-- (void)updateRemoteCursorFrame
++- (void)sendFinger:(NSUInteger)slot phase:(NSString *)phase
+ {
+-	UIImage *image = [_cursorImageView image];
+-	if (!image)
+-		return;
+-
+-	[_cursorImageView setFrame:CGRectMake(_cursorPosition.x - _cursorHotspot.x,
+-	                                      _cursorPosition.y - _cursorHotspot.y, [image size].width,
+-	                                      [image size].height)];
+-	[self bringSubviewToFront:_cursorImageView];
++	CGPoint point = _lastPoints[slot];
++	[_session sendInputEvent:@{@"type": @"touch", @"phase": phase, @"finger": @(_fingerIDs[slot]),
++	                           @"x": @(point.x), @"y": @(point.y)}];
+ }
+ 
+-- (void)setRemoteCursor:(RDPCursor *)cursor
++- (void)cancelRemoteTouches
+ {
+-	if (!cursor || ![cursor image])
++	for (NSUInteger i = 0; i < 2; ++i)
+ 	{
+-		[self hideRemoteCursor];
+-		return;
++		if (!_fingers[i])
++			continue;
++		[self sendFinger:i phase:@"cancel"];
++		[_fingers[i] release];
++		_fingers[i] = nil;
+ 	}
++}
++
++- (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSString *)phase
++{
++	if (![_session nativeTouchAvailable])
++		return;
+ 
+-	_cursorHotspot = [cursor hotspot];
+-	[_cursorImageView setImage:[cursor image]];
+-	[_cursorImageView setHidden:NO];
+-	[self updateRemoteCursorFrame];
++	// The view's unzoomed bounds match the remote framebuffer, including Retina.
++	CGSize size = [self bounds].size;
++	for (UITouch *touch in touches)
++	{
++		if (touch.type != UITouchTypeDirect)
++			continue;
++
++		BOOL down = [phase isEqualToString:@"down"];
++		NSUInteger i = 0;
++		while (i < 2 && _fingers[i] != (down ? nil : touch))
++			++i;
++		if (i == 2)
++			continue;
++		if (down)
++		{
++			_fingers[i] = [touch retain];
++			_nextFingerID = _nextFingerID % 65535 + 1;
++			_fingerIDs[i] = _nextFingerID;
++		}
++
++		CGPoint p = [touch locationInView:self];
++		_lastPoints[i] = CGPointMake(MAX(0, MIN(round(p.x), size.width - 1)),
++		                             MAX(0, MIN(round(p.y), size.height - 1)));
++		[self sendFinger:i phase:phase];
++		if ([phase isEqualToString:@"up"] || [phase isEqualToString:@"cancel"])
++		{
++			[_fingers[i] release];
++			_fingers[i] = nil;
++		}
++	}
+ }
+ 
+-- (void)setRemoteCursorPosition:(CGPoint)position
++- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
+ {
+-	_cursorPosition = position;
+-	[self updateRemoteCursorFrame];
++	// Three fingers belong to the local toolbar. Cancel any earlier contacts.
++	NSUInteger count = 0;
++	for (UITouch *touch in [event touchesForView:self])
++		if (touch.type == UITouchTypeDirect && touch.phase != UITouchPhaseEnded &&
++		    touch.phase != UITouchPhaseCancelled)
++			++count;
++	if (count >= 3)
++		[self cancelRemoteTouches];
++	else
++		[self forwardTouches:touches phase:@"down"];
+ }
+ 
+-- (void)showRemoteCursor
++- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
+ {
+-	if ([_cursorImageView image])
+-		[_cursorImageView setHidden:NO];
++	[self forwardTouches:touches phase:@"move"];
+ }
+ 
+-- (void)hideRemoteCursor
++- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
+ {
+-	[_cursorImageView setHidden:YES];
++	[self forwardTouches:touches phase:@"up"];
+ }
+ 
+-- (void)setDefaultRemoteCursor
++- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
+ {
+-	[self setRemoteCursor:[RDPCursor defaultCursor]];
++	[self forwardTouches:touches phase:@"cancel"];
+ }
+ 
+ - (void)configureMetal
+@@ -224,7 +255,10 @@
  	_displayLinkTarget = [[RDPSessionDisplayLinkTarget alloc] initWithView:self];
  	_displayLink = [[CADisplayLink displayLinkWithTarget:_displayLinkTarget
  	                                            selector:@selector(displayLinkDidFire:)] retain];
@@ -597,6 +1083,16 @@ index 71f36d9..773e206 100644
  	[_displayLink setPaused:YES];
  	[_displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
  }
+@@ -499,7 +533,8 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+ 	[_pipelineState release];
+ 	[_commandQueue release];
+ 	[_metalDevice release];
+-	[_cursorImageView release];
++	[_fingers[0] release];
++	[_fingers[1] release];
+ 	[super dealloc];
+ }
+ 
 diff --git a/client/iOS/cmake/ExternalDeps.cmake b/client/iOS/cmake/ExternalDeps.cmake
 index f9d8722..5559dce 100644
 --- a/client/iOS/cmake/ExternalDeps.cmake
@@ -697,10 +1193,19 @@ index b6dd1ea..2c559d4 100644
 +  INSTALL_COMMAND ${CMAKE_COMMAND} -E env ${_ff_env} make install
  )
 diff --git a/client/iOS/cmake/ExternalFreeRDP.cmake b/client/iOS/cmake/ExternalFreeRDP.cmake
-index 5691e12..32d7752 100644
+index 5691e12..2406445 100644
 --- a/client/iOS/cmake/ExternalFreeRDP.cmake
 +++ b/client/iOS/cmake/ExternalFreeRDP.cmake
-@@ -29,7 +29,8 @@ set(FREERDP_EXTRA_CMAKE_ARGS
+@@ -18,6 +18,8 @@ set(FREERDP_EXTRA_CMAKE_ARGS
+     -DWITHOUT_WINPR_3x_DEPRECATED:BOOL=ON
+     -DWITHOUT_FREERDP_3x_DEPRECATED:BOOL=ON
+     -DWITH_CLIENT:BOOL=OFF
++    -DCHANNEL_RDPEI:BOOL=ON
++    -DCHANNEL_RDPEI_CLIENT:BOOL=ON
+     -DWITH_CLIENT_SDL:BOOL=OFF
+     -DWITH_SAMPLE:BOOL=OFF
+     -DWITH_SERVER:BOOL=OFF
+@@ -29,7 +31,8 @@ set(FREERDP_EXTRA_CMAKE_ARGS
      -DWITH_INTERNAL_MD4:BOOL=ON
      -DWITH_INTERNAL_MD5:BOOL=ON
      -DWITH_OPENSSL:BOOL=${WITH_OPENSSL}
@@ -782,3 +1287,16 @@ index 4970407..67e03ef 100644
 +  BUILD_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make -j${_ossl_jobs} build_sw
    INSTALL_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make install_sw
  )
+diff --git a/client/iOS/iFreeRDP.plist.in b/client/iOS/iFreeRDP.plist.in
+index 582576a..7b729b0 100644
+--- a/client/iOS/iFreeRDP.plist.in
++++ b/client/iOS/iFreeRDP.plist.in
+@@ -2,6 +2,8 @@
+ <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+ <plist version="1.0">
+ <dict>
++	<key>UIApplicationSupportsIndirectInputEvents</key>
++	<true/>
+ 	<key>CFBundleDevelopmentRegion</key>
+ 	<string>English</string>
+ 	<key>CFBundleDisplayName</key>
