@@ -2,13 +2,28 @@
 
 Builds `iFreeRDP` for physical iPadOS/iOS `arm64` devices from official [FreeRDP 3.35.0](https://github.com/FreeRDP/FreeRDP/tree/3.35.0) (`61927fa6a2a2176434cf9135bb70a0081da05e48`) following `docs/README.ios` on GitHub Actions (`macOS + Xcode`).
 
+## V2 display recovery and input latency
+
+The iPad client requests output suppression while backgrounded. On activation it resumes server output and redraws the whole local desktop even when its dimensions have not changed. If the H.264 decoder reports two failures before the first resumed picture, the client can make one automatic reconnect attempt. The desktop may require unlocking. This fallback does not run just because a desktop is idle.
+
+Display updates share one pending damage rectangle and one GPU reader per texture. Temporarily unavailable drawables keep the last dirty area scheduled. The input queue batches fixed-size records, coalesces only consecutive motion and preserves button, key and touch boundaries. Trackpad wheel deltas retain their direction and fractional remainder.
+
+Stats adds base RTT, pending input bytes, merged moves, video recovery attempts, Metal presentations per second, last submit-to-present time, merged redraws and drawable retries. Presentation time excludes network and decode latency.
+
+### Device checks
+
+- Switch away from an idle desktop for 5 seconds. Return, move the pointer, and type.
+- Repeat while scrolling, then after 60 seconds in the background. Check the desktop updates and the native resolution is restored after rotation.
+- Check one-finger scrolling, two-finger gestures, three-finger toolbar, keyboard, clipboard, wheel direction and embedded cursor.
+- Check the Stats overlay for RDPEI, the active AVC codec and fresh Metal presentations during motion.
+
 ## GNOME embedded cursor and native touch
 
 This build expects the remote desktop to render the cursor in its video. The local pointer overlay is removed, so a server without an embedded cursor may show no arrow. Trackpad and mouse input remain enabled.
 
 When the RDPEI channel opens, direct finger contacts go to the remote OS. Try one-finger scrolling and two-finger pinch in a touch-aware application. Three-finger tap is reserved for the toolbar. Stats shows `RDPEI` for an open channel or `Mouse` for the original gesture fallback. This indicator does not confirm that an application recognizes a particular gesture.
 
-To roll back, reinstall the original build from commit `bd273cb`.
+To roll back, reinstall the native-touch build from commit `771d57a`.
 
 ## Key Features & Customizations
 

@@ -1,11 +1,12 @@
 diff --git a/client/iOS/Controllers/RDPSessionViewController.h b/client/iOS/Controllers/RDPSessionViewController.h
-index dd9cff2..1d052b0 100644
+index dd9cff2..8e1c894 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.h
 +++ b/client/iOS/Controllers/RDPSessionViewController.h
-@@ -81,6 +81,18 @@
+@@ -81,6 +81,19 @@
  
  	// keeps the session running for a moment when app switched background
  	UIBackgroundTaskIdentifier _background_task;
++	BOOL _displaySuspended;
 +
 +	// preserves sub-step trackpad scroll remainder for smooth high-rate scrolling
 +	CGFloat _scroll_accumulator_y;
@@ -22,7 +23,7 @@ index dd9cff2..1d052b0 100644
  
  - (id)initWithNibName:(NSString *)nibNameOrNil
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index e16ddee..93e2cc2 100644
+index e16ddee..6490b65 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
 @@ -53,6 +53,35 @@
@@ -61,7 +62,7 @@ index e16ddee..93e2cc2 100644
  @end
  
  // dummy text field
-@@ -100,6 +129,14 @@
+@@ -100,6 +129,15 @@
  		_long_press_active = NO;
  		_mouse_drag_active = NO;
  		_pointer_is_indirect = NO;
@@ -72,11 +73,12 @@ index e16ddee..93e2cc2 100644
 +		_stats_prev_rx_bytes = 0;
 +		_stats_prev_tx_bytes = 0;
 +		_stats_prev_frames = 0;
++		_background_task = UIBackgroundTaskInvalid;
 +		_stats_hud_visible = NO;
  	}
  
  	return self;
-@@ -127,6 +164,38 @@
+@@ -127,6 +165,38 @@
  		[_session_toolbar setCompactScrollEdgeAppearance:appearance];
  	}
  
@@ -102,7 +104,7 @@ index e16ddee..93e2cc2 100644
 +	// pass-through HUD overlay (hidden by default so original UI is untouched)
 +	_stats_hud_label = [[RDPStatsHudLabel alloc] initWithFrame:CGRectZero];
 +	[_stats_hud_label setUserInteractionEnabled:NO];
-+	[_stats_hud_label setNumberOfLines:3];
++	[_stats_hud_label setNumberOfLines:5];
 +	[_stats_hud_label setFont:[UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightMedium]];
 +	[_stats_hud_label setTextColor:[UIColor whiteColor]];
 +	[_stats_hud_label setBackgroundColor:[UIColor colorWithWhite:0.08 alpha:0.78]];
@@ -115,15 +117,23 @@ index e16ddee..93e2cc2 100644
  	// init keyboard toolbar
  	_keyboard_toolbar = [[RDPKeyboardToolbarView alloc] initWithTarget:self];
  	[_dummy_textfield setInputAccessoryView:_keyboard_toolbar];
-@@ -148,6 +217,7 @@
+@@ -148,6 +218,15 @@
  
  	// init gesture recognizers
  	[self initGestureRecognizers];
++	// Scene notifications also cover resuming a suspended bookmark in a new controller.
++	NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
++	[center addObserver:self selector:@selector(applicationDidEnterBackground:)
++	               name:UISceneDidEnterBackgroundNotification object:nil];
++	[center addObserver:self selector:@selector(activateDisplay:)
++	               name:UISceneDidActivateNotification object:nil];
++	[center addObserver:self selector:@selector(activateDisplay:)
++	               name:UIApplicationDidBecomeActiveNotification object:nil];
 +	[self sessionTouchAvailabilityChanged:_session];
  
  	// hide session toolbar
  	[_session_toolbar
-@@ -189,6 +259,8 @@
+@@ -189,6 +268,8 @@
  	}
  	else
  		[self centerSessionViewInViewport];
@@ -132,7 +142,7 @@ index e16ddee..93e2cc2 100644
  }
  
  - (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)interfaceOrientation
-@@ -288,6 +360,7 @@
+@@ -288,6 +369,7 @@
  - (void)viewWillDisappear:(BOOL)animated
  {
  	[super viewWillDisappear:animated];
@@ -140,7 +150,7 @@ index e16ddee..93e2cc2 100644
  	if (_mouse_drag_active)
  		[self sendMouseButtonEvent:GetLeftMouseButtonClickEvent(NO)];
  	_mouse_drag_active = NO;
-@@ -306,6 +379,7 @@
+@@ -306,6 +388,7 @@
  
  	// hide toolbar and keyboard
  	[self showSessionToolbar:NO];
@@ -148,7 +158,7 @@ index e16ddee..93e2cc2 100644
  	[_dummy_textfield resignFirstResponder];
  }
  
-@@ -313,10 +387,12 @@
+@@ -313,10 +396,12 @@
  {
  	// remove any observers
  	[[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -161,7 +171,7 @@ index e16ddee..93e2cc2 100644
  	[_advanced_keyboard_view release];
  	[_keyboard_toolbar release];
  	[_sent_text release];
-@@ -472,6 +548,7 @@
+@@ -472,6 +557,7 @@
  
  - (void)sessionWillReconnect:(RDPSession *)session
  {
@@ -169,7 +179,16 @@ index e16ddee..93e2cc2 100644
  	(void)session;
  	[self showConnectingViewWithText:NSLocalizedString(
  	                                     @"Reconnecting",
-@@ -519,11 +596,19 @@
+@@ -481,6 +567,8 @@
+ - (void)sessionDidReconnect:(RDPSession *)session
+ {
+ 	(void)session;
++	if (!_displaySuspended)
++		[_session_view resumeDisplay];
+ 	[self hideConnectingView];
+ }
+ 
+@@ -519,11 +607,19 @@
  	                                           object:nil];
  	[self hardwareKeyboardChanged:nil];
  
@@ -190,7 +209,7 @@ index e16ddee..93e2cc2 100644
  	[self localClipboardChanged:nil];
  
  	// ios can suspends the app soon after it switched to the background and may then take its
-@@ -542,6 +627,7 @@
+@@ -542,6 +638,7 @@
  	// not on every bitmap change: with dynamic resolution that happens whenever the view resizes
  	[_session setToolbarVisible:YES];
  	[self showSessionToolbar:[_session toolbarVisible]];
@@ -198,7 +217,7 @@ index e16ddee..93e2cc2 100644
  
  	// check if session settings changed ...
  	// The 2nd width check is to ignore changes in resolution settings due to the RDVH display bug
-@@ -567,8 +653,18 @@
+@@ -567,8 +664,21 @@
  	}
  }
  
@@ -213,11 +232,14 @@ index e16ddee..93e2cc2 100644
 +
  - (void)sessionWillDisconnect:(RDPSession *)session
  {
++	[self endBackgroundTask];
++	[self stopStatsHudTimer];
++	[_session_view prepareForBitmapContextChange];
 +	[_session_view cancelRemoteTouches];
  }
  
  - (void)sessionDidDisconnect:(RDPSession *)session
-@@ -576,6 +672,7 @@
+@@ -576,6 +686,7 @@
  	[self hideConnectingView];
  	[self endBackgroundTask];
  	[self cancelRemoteResize];
@@ -225,7 +247,7 @@ index e16ddee..93e2cc2 100644
  
  	// return to bookmark list
  	[[self navigationController] popViewControllerAnimated:YES];
-@@ -583,6 +680,7 @@
+@@ -583,6 +694,7 @@
  
  - (void)sessionBitmapContextWillChange:(RDPSession *)session
  {
@@ -233,7 +255,7 @@ index e16ddee..93e2cc2 100644
  	[_session_view prepareForBitmapContextChange];
  
  	// calc new view frame
-@@ -606,7 +704,6 @@
+@@ -606,7 +718,6 @@
  {
  	// associate view with session
  	[_session_view setSession:session];
@@ -241,7 +263,7 @@ index e16ddee..93e2cc2 100644
  	if (!_has_cursor_view_position)
  		(void)[self currentCursorViewPosition];
  
-@@ -622,7 +719,6 @@
+@@ -622,7 +733,6 @@
  - (void)session:(RDPSession *)session didSetRemoteCursor:(RDPCursor *)cursor
  {
  	(void)session;
@@ -249,7 +271,7 @@ index e16ddee..93e2cc2 100644
  
  	if (!_has_user_moved_cursor &&
  	    (!_has_cursor_view_position || CGPointEqualToPoint(_cursor_view_position, CGPointZero)))
-@@ -644,19 +740,6 @@
+@@ -644,19 +754,6 @@
  
  	_cursor_view_position = viewPosition;
  	_has_cursor_view_position = YES;
@@ -269,15 +291,48 @@ index e16ddee..93e2cc2 100644
  }
  
  - (void)session:(RDPSession *)session didChangeRemoteClipboardText:(NSString *)text
-@@ -992,6 +1075,7 @@
+@@ -992,6 +1089,15 @@
  
  - (void)applicationDidEnterBackground:(NSNotification *)notification
  {
++	if ([notification.object isKindOfClass:[UIScene class]] &&
++	    notification.object != self.view.window.windowScene)
++		return;
++	if (_displaySuspended || !self.view.window)
++		return;
++	_displaySuspended = YES;
 +	[_session_view cancelRemoteTouches];
++	[_session_view pauseDisplay];
++	[_session sendInputEvent:@{@"type": @"background", @"hidden": @YES}];
  	// keeps the connection alive for a short visit to another app
  	// after a longer one the session will reconnect
  	[self endBackgroundTask];
-@@ -1150,20 +1234,45 @@
+@@ -1004,6 +1110,24 @@
+ 	[self cancelRemoteResize];
+ }
+ 
++- (void)activateDisplay:(NSNotification *)notification
++{
++	UIWindowScene *scene = self.view.window.windowScene;
++	if (!scene || scene.activationState != UISceneActivationStateForegroundActive ||
++	    ([notification.object isKindOfClass:[UIScene class]] && notification.object != scene))
++		return;
++	[self endBackgroundTask];
++	if (_displaySuspended)
++	{
++		_displaySuspended = NO;
++		[_session sendInputEvent:@{@"type": @"background", @"hidden": @NO}];
++		_requested_remote_size = CGSizeZero;
++		[self scheduleRemoteResize];
++	}
++	// The drawable may have been lost even without a layout or desktop-size change.
++	[_session_view resumeDisplay];
++}
++
+ - (void)applicationWillEnterForeground:(NSNotification *)notification
+ {
+ 	[self endBackgroundTask];
+@@ -1150,20 +1274,45 @@
  
  - (void)handleScroll:(UIPanGestureRecognizer *)gesture
  {
@@ -294,23 +349,24 @@ index e16ddee..93e2cc2 100644
 +	if (fabs(_scroll_accumulator_y) < step)
  		return;
  
-+	int ticks = (int)trunc(_scroll_accumulator_y / step);
-+	_scroll_accumulator_y -= (CGFloat)ticks * step;
-+
-+	// Cap bursts per callback to avoid flooding input queue while preserving velocity
-+	const BOOL scrollDown = (ticks > 0);
-+	int count = abs(ticks);
-+	if (count > 8)
-+		count = 8;
-+
- 	CGPoint position = [self currentCursorViewPosition];
+-	CGPoint position = [self currentCursorViewPosition];
 -	[_session sendInputEvent:[self eventDescriptorForMouseEvent:GetMouseWheelEvent(delta > 0)
 -	                                                   position:position]];
 -	[gesture setTranslation:CGPointZero inView:_session_view];
-+	NSDictionary *evt = [self eventDescriptorForMouseEvent:GetMouseWheelEvent(scrollDown)
-+	                                              position:position];
-+	for (int i = 0; i < count; i++)
-+		[_session sendInputEvent:evt];
++	int ticks = (int)trunc(_scroll_accumulator_y / step);
++	_scroll_accumulator_y -= (CGFloat)ticks * step;
++
++	// RDP uses a signed 9-bit wheel delta. Combine up to two 120-unit detents.
++	int remaining = MIN(8, abs(ticks));
++	UINT16 wheel = (UINT16)GetMouseWheelEvent(ticks > 0);
++	CGPoint remote = [self remotePositionForSessionViewPosition:[self currentCursorViewPosition]];
++	while (remaining > 0)
++	{
++		int count = MIN(2, remaining);
++		int delta = ((wheel & PTR_FLAGS_WHEEL_NEGATIVE) ? -120 : 120) * count;
++		[_session sendPointer:(UINT16)(PTR_FLAGS_WHEEL | (delta & 0x1FF)) position:remote];
++		remaining -= count;
++	}
 +
 +	if ([gesture state] == UIGestureRecognizerStateEnded ||
 +	    [gesture state] == UIGestureRecognizerStateCancelled ||
@@ -328,7 +384,7 @@ index e16ddee..93e2cc2 100644
  }
  
  - (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction
-@@ -1180,6 +1289,10 @@
+@@ -1180,6 +1329,10 @@
  	    [(UIPanGestureRecognizer *)gestureRecognizer allowedScrollTypesMask] != 0)
  		return NO;
  
@@ -339,7 +395,7 @@ index e16ddee..93e2cc2 100644
  	_pointer_is_indirect = ([touch type] == UITouchTypeIndirectPointer);
  
  	// the long press maps to a right-click / drag for touch input, which a connected
-@@ -1520,6 +1633,7 @@
+@@ -1520,6 +1673,7 @@
  	    initWithTarget:self
  	            action:@selector(handleDoubleLongPress:)] autorelease];
  	[doubleLongPressRecognizer setNumberOfTouchesRequired:2];
@@ -347,7 +403,7 @@ index e16ddee..93e2cc2 100644
  	[doubleLongPressRecognizer setMinimumPressDuration:0.3];
  
  	// 3 finger, single tap gesture for showing/hiding the toolbar
-@@ -1530,7 +1644,7 @@
+@@ -1530,7 +1684,7 @@
  	[single3FingersTapRecognizer setNumberOfTouchesRequired:3];
  	[singleTapRecognizer requireGestureRecognizerToFail:longPressRecognizer];
  
@@ -356,7 +412,7 @@ index e16ddee..93e2cc2 100644
  	[[_session_scrollview panGestureRecognizer] setMinimumNumberOfTouches:2];
  
  	// add gestures to scroll view
-@@ -1543,7 +1657,7 @@
+@@ -1543,7 +1697,7 @@
  	[_session_scrollview addGestureRecognizer:doubleLongPressRecognizer];
  	[_session_scrollview addGestureRecognizer:single3FingersTapRecognizer];
  
@@ -365,7 +421,7 @@ index e16ddee..93e2cc2 100644
  	UIPointerInteraction *pointerInteraction =
  	    [[[UIPointerInteraction alloc] initWithDelegate:self] autorelease];
  	[_session_view addInteraction:pointerInteraction];
-@@ -1627,9 +1741,7 @@
+@@ -1627,9 +1781,7 @@
  		_cursor_view_position = CGPointMake(MAX(viewSize.width - 1.0, 0.0) * 0.5,
  		                                    MAX(viewSize.height - 1.0, 0.0) * 0.5);
  		_has_cursor_view_position = YES;
@@ -375,7 +431,7 @@ index e16ddee..93e2cc2 100644
  
  	return _cursor_view_position;
  }
-@@ -1648,8 +1760,6 @@
+@@ -1648,8 +1800,6 @@
  	_has_cursor_view_position = YES;
  	_has_user_moved_cursor = YES;
  
@@ -384,7 +440,7 @@ index e16ddee..93e2cc2 100644
  	[self handleMouseMoveForPosition:position];
  }
  
-@@ -1660,9 +1770,6 @@
+@@ -1660,9 +1810,6 @@
  	_has_cursor_view_position = YES;
  	_has_user_moved_cursor = YES;
  
@@ -394,7 +450,16 @@ index e16ddee..93e2cc2 100644
  	[self handleMouseMoveForPosition:position];
  }
  
-@@ -1718,4 +1825,81 @@
+@@ -1676,7 +1823,7 @@
+ 
+ - (void)handleMouseMoveForPosition:(CGPoint)position
+ {
+-	[_session sendInputEvent:[self eventDescriptorForMouseEvent:PTR_FLAGS_MOVE position:position]];
++	[_session sendPointer:PTR_FLAGS_MOVE position:[self remotePositionForSessionViewPosition:position]];
+ }
+ 
+ - (BOOL)isKeyboardActive
+@@ -1718,4 +1865,82 @@
  	                                         : (IsPad() ? 320.0 : 290.0);
  }
  
@@ -444,7 +509,8 @@ index e16ddee..93e2cc2 100644
 +	                                                prevRxBytes:&_stats_prev_rx_bytes
 +	                                                prevTxBytes:&_stats_prev_tx_bytes
 +	                                                 prevFrames:&_stats_prev_frames];
-+	[_stats_hud_label setText:(summary ? summary : @"")];
++	NSString *display = [_session_view renderStatistics];
++	[_stats_hud_label setText:[NSString stringWithFormat:@"%@\n%@", summary ?: @"", display]];
 +	[self layoutStatsHud];
 +}
 +
@@ -477,18 +543,21 @@ index e16ddee..93e2cc2 100644
 +
  @end
 diff --git a/client/iOS/FreeRDP/ios_freerdp.h b/client/iOS/FreeRDP/ios_freerdp.h
-index 7b29d58..d8d4e8f 100644
+index 7b29d58..eb674ef 100644
 --- a/client/iOS/FreeRDP/ios_freerdp.h
 +++ b/client/iOS/FreeRDP/ios_freerdp.h
-@@ -17,6 +17,7 @@
+@@ -17,6 +17,10 @@
  #import <winpr/clipboard.h>
  #import <freerdp/client/cliprdr.h>
  #import <freerdp/client/disp.h>
 +#import <freerdp/client/rdpei.h>
++#import <freerdp/client/rdpgfx.h>
++
++@class NSMutableData;
  
  @class RDPSession, RDPSessionView;
  
-@@ -40,6 +41,7 @@ typedef struct mf_context
+@@ -40,6 +44,7 @@ typedef struct mf_context
  	CliprdrClientContext *cliprdr;
  	UINT32 clipboardCapabilities;
  
@@ -496,11 +565,36 @@ index 7b29d58..d8d4e8f 100644
  	DispClientContext *disp;
  	BOOL dispActivated;
  } mfContext;
+@@ -58,9 +63,14 @@ struct mf_info
+ 	CGContextRef bitmap_context;
+ 
+ 	// Events
+-	int event_pipe_producer;
+-	int event_pipe_consumer;
++	NSMutableData *events;
+ 	HANDLE handle;
++	UINT32 mergedMoves;
++	pcRdpgfxDecodeResult reportDecode;
++	BOOL background;
++	BOOL awaitingPicture;
++	UINT32 failedPictures;
++	UINT32 recoveries;
+ 
+ 	// Tracking connection state
+ 	volatile TSXConnectionState connection_state;
 diff --git a/client/iOS/FreeRDP/ios_freerdp.m b/client/iOS/FreeRDP/ios_freerdp.m
-index d43b8b8..702ec23 100644
+index d43b8b8..1fd46aa 100644
 --- a/client/iOS/FreeRDP/ios_freerdp.m
 +++ b/client/iOS/FreeRDP/ios_freerdp.m
-@@ -42,6 +42,19 @@ typedef struct
+@@ -9,6 +9,7 @@
+  */
+ 
+ #include <winpr/assert.h>
++#include <winpr/synch.h>
+ #import <winpr/clipboard.h>
+ 
+ #import <freerdp/gdi/gdi.h>
+@@ -42,6 +43,60 @@ typedef struct
  
  #pragma mark Connection helpers
  
@@ -517,10 +611,67 @@ index d43b8b8..702ec23 100644
 +	});
 +}
 +
++// Preserve FreeRDP's decoder statistics and only arm recovery across a background transition.
++static void ios_decode_result(RdpgfxClientContext *gfx, UINT16 codec,
++                              const FREERDP_DECODE_RESULT *result, UINT64 ns)
++{
++	rdpGdi *gdi = (rdpGdi *)gfx->custom;
++	if (!gdi)
++		return;
++	mfInfo *mfi = MFI_FROM_INSTANCE(gdi->context->instance);
++	if (mfi->reportDecode)
++		mfi->reportDecode(gfx, codec, result, ns);
++	if (codec != RDPGFX_CODECID_AVC420 && codec != RDPGFX_CODECID_AVC444 &&
++	    codec != RDPGFX_CODECID_AVC444v2)
++		return;
++	@synchronized(mfi->events)
++	{
++		if (!mfi->awaitingPicture)
++			return;
++		if (result->status == FREERDP_DECODE_PICTURE)
++		{
++			mfi->failedPictures = 0;
++			if (!mfi->background)
++				mfi->awaitingPicture = FALSE;
++		}
++		else if (result->status == FREERDP_DECODE_FAILED && ++mfi->failedPictures == 2)
++			(void)SetEvent(mfi->handle);
++	}
++}
++
++static BOOL ios_needs_video_recovery(mfInfo *mfi)
++{
++	@synchronized(mfi->events)
++	{
++		if (mfi->background || !mfi->awaitingPicture || mfi->failedPictures < 2)
++			return FALSE;
++		mfi->awaitingPicture = FALSE;
++		mfi->failedPictures = 0;
++		mfi->recoveries++;
++		return TRUE;
++	}
++}
++
  static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConnectedEventArgs *e)
  {
  	WLog_INFO(TAG, "ios_OnChannelConnectedEventHandler, channel %s", e->name);
-@@ -78,6 +91,8 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
+@@ -63,6 +118,15 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
+ 		{
+ 			if (!gdi_graphics_pipeline_init(afc->_p.gdi, (RdpgfxClientContext *)e->pInterface))
+ 				WLog_ERR(TAG, "gdi_graphics_pipeline_init failed");
++			else
++			{
++				RdpgfxClientContext *gfx = (RdpgfxClientContext *)e->pInterface;
++				if (gfx->DecodeResult != ios_decode_result)
++				{
++					afc->mfi->reportDecode = gfx->DecodeResult;
++					gfx->DecodeResult = ios_decode_result;
++				}
++			}
+ 		}
+ 		else
+ 		{
+@@ -78,6 +142,8 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
  	{
  		ios_disp_init(afc, (DispClientContext *)e->pInterface);
  	}
@@ -529,7 +680,19 @@ index d43b8b8..702ec23 100644
  }
  
  static void ios_OnChannelDisconnectedEventHandler(void *context,
-@@ -116,6 +131,8 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
+@@ -100,7 +166,10 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
+ 	{
+ 		if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
+ 		{
+-			gdi_graphics_pipeline_uninit(afc->_p.gdi, (RdpgfxClientContext *)e->pInterface);
++			RdpgfxClientContext *gfx = (RdpgfxClientContext *)e->pInterface;
++			if (gfx->DecodeResult == ios_decode_result)
++				gfx->DecodeResult = afc->mfi->reportDecode;
++			gdi_graphics_pipeline_uninit(afc->_p.gdi, gfx);
+ 		}
+ 		else
+ 		{
+@@ -116,6 +185,8 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
  	{
  		ios_disp_uninit(afc, (DispClientContext *)e->pInterface);
  	}
@@ -538,7 +701,7 @@ index d43b8b8..702ec23 100644
  }
  
  static BOOL ios_pre_connect(freerdp *instance)
-@@ -134,6 +151,9 @@ static BOOL ios_pre_connect(freerdp *instance)
+@@ -134,6 +205,9 @@ static BOOL ios_pre_connect(freerdp *instance)
  	                               Password && (Password && (strlen(Password) > 0))))
  		return FALSE;
  
@@ -548,47 +711,515 @@ index d43b8b8..702ec23 100644
  	if (!freerdp_settings_set_bool(settings, FreeRDP_GrabMouse, TRUE))
  		return FALSE;
  
+@@ -376,7 +450,7 @@ int ios_run_freerdp(freerdp *instance)
+ 
+ 	mfi->connection_state = TSXConnectionConnected;
+ 	// Connection main loop
+-	NSAutoreleasePool *pool;
++	NSAutoreleasePool *pool = nil;
+ 
+ 	while (!freerdp_shall_disconnect_context(instance->context))
+ 	{
+@@ -385,14 +459,14 @@ int ios_run_freerdp(freerdp *instance)
+ 		HANDLE handles[MAXIMUM_WAIT_OBJECTS] = WINPR_C_ARRAY_INIT;
+ 		pool = [[NSAutoreleasePool alloc] init];
+ 
+-		nCount = freerdp_get_event_handles(instance->context, handles, ARRAYSIZE(handles));
++		nCount = freerdp_get_event_handles(instance->context, handles, ARRAYSIZE(handles) - 1);
+ 		if (nCount == 0)
+ 		{
+ 			NSLog(@"%s: freerdp_get_event_handles failed", __func__);
+ 			break;
+ 		}
+ 
+-		handles[nCount++] = ios_events_get_handle(mfi);
++		handles[nCount++] = mfi->handle;
+ 
+ 		status = WaitForMultipleObjects(nCount, handles, FALSE, INFINITE);
+ 
+@@ -409,18 +483,29 @@ int ios_run_freerdp(freerdp *instance)
+ 			break;
+ 		}
+ 
+-		// Check input event fds
++		// Drain one batch of input events
+ 		if (ios_events_check_handle(mfi) != TRUE)
+-		{
+-			// This event will fail when the app asks for a disconnect.
+-			// NSLog(@"%s: ios_events_check_fds failed: terminating connection.", __func__);
+ 			break;
+-		}
+ 
++		// A lost VideoToolbox reference chain needs a fresh IDR. GNOME may use
++		// an infinite GOP and disable RefreshRect. Retry once per foreground cycle.
++		if (ios_needs_video_recovery(mfi))
++		{
++			mfi->connection_state = TSXConnectionConnecting;
++			[mfi->session performSelectorOnMainThread:@selector(sessionWillReconnect)
++			                               withObject:nil waitUntilDone:NO];
++			if (mfi->unwanted || !freerdp_reconnect(instance))
++				break;
++			mfi->connection_state = TSXConnectionConnected;
++			[mfi->session performSelectorOnMainThread:@selector(sessionDidReconnect)
++			                               withObject:nil waitUntilDone:NO];
++		}
+ 		[pool release];
+ 		pool = nil;
+ 	}
+ 
++	[mfi->session performSelectorOnMainThread:@selector(sessionWillDisconnect)
++	                               withObject:nil waitUntilDone:YES];
+ 	CGContextRelease(mfi->bitmap_context);
+ 	mfi->bitmap_context = nullptr;
+ 	mfi->connection_state = TSXConnectionDisconnected;
+@@ -449,7 +534,7 @@ static BOOL ios_client_new(freerdp *instance, rdpContext *context)
+ 	ctx->mfi->_context = context;
+ 	ctx->mfi->instance = instance;
+ 
+-	if (!ios_events_create_pipe(ctx->mfi))
++	if (!ios_events_init(ctx->mfi))
+ 		return FALSE;
+ 
+ 	instance->PreConnect = ios_pre_connect;
+@@ -471,7 +556,7 @@ static void ios_client_free(freerdp *instance, rdpContext *context)
+ 		return;
+ 
+ 	mfi = ((mfContext *)context)->mfi;
+-	ios_events_free_pipe(mfi);
++	ios_events_free(mfi);
+ 	free(mfi);
+ }
+ 
+diff --git a/client/iOS/FreeRDP/ios_freerdp_events.h b/client/iOS/FreeRDP/ios_freerdp_events.h
+index a3c76a0..cf75b52 100644
+--- a/client/iOS/FreeRDP/ios_freerdp_events.h
++++ b/client/iOS/FreeRDP/ios_freerdp_events.h
+@@ -17,11 +17,10 @@
+ // For UI: use to send events
+ BOOL ios_events_send(mfInfo *mfi, NSDictionary *event_description);
+ 
+-// For connection runloop: use to poll for queued input events
+-HANDLE ios_events_get_handle(mfInfo *mfi);
++BOOL ios_events_pointer(mfInfo *mfi, UINT16 flags, UINT16 x, UINT16 y);
++BOOL ios_events_touch(mfInfo *mfi, UINT16 finger, UINT16 x, UINT16 y, NSString *phase);
+ BOOL ios_events_check_handle(mfInfo *mfi);
+-
+-BOOL ios_events_create_pipe(mfInfo *mfi);
+-void ios_events_free_pipe(mfInfo *mfi);
++BOOL ios_events_init(mfInfo *mfi);
++void ios_events_free(mfInfo *mfi);
+ 
+ #endif /* IOS_RDP_EVENT_H */
 diff --git a/client/iOS/FreeRDP/ios_freerdp_events.m b/client/iOS/FreeRDP/ios_freerdp_events.m
-index 2d9b6c2..1954e23 100644
+index 2d9b6c2..c7f89b8 100644
 --- a/client/iOS/FreeRDP/ios_freerdp_events.m
 +++ b/client/iOS/FreeRDP/ios_freerdp_events.m
-@@ -76,7 +76,35 @@ static BOOL ios_events_handle_event(mfInfo *mfi, NSDictionary *event_description
- 	input = instance->context->input;
- 	WINPR_ASSERT(input);
+@@ -14,204 +14,228 @@
+ #include "ios_cliprdr.h"
+ #include "ios_disp.h"
+ 
+-#pragma mark -
+-#pragma mark Sending compacted input events (from main thread)
++#include <freerdp/gdi/gdi.h>
++#include <winpr/synch.h>
+ 
+-// While this function may be called from any thread that has an autorelease pool allocated, it is
+-// not threadsafe: caller is responsible for synchronization
+-BOOL ios_events_send(mfInfo *mfi, NSDictionary *event_description)
++// Fixed-size values only. The main thread never blocks on a full descriptor pipe.
++typedef enum
+ {
+-	NSError *error = nil;
+-	NSData *encoded_description = [NSKeyedArchiver archivedDataWithRootObject:event_description
+-	                                                    requiringSecureCoding:YES
+-	                                                                    error:&error];
++	IOSTouchDown, IOSTouchMove, IOSTouchUp, IOSTouchCancel, IOSMouse, IOSScan, IOSUnicodeKey,
++	IOSClipboardState, IOSDisplaySize, IOSVisibility, IOSDisconnect
++} IOSInputKind;
+ 
+-	if (!encoded_description)
+-	{
+-		NSLog(@"%s: Failed to archive event (type: %@): %@", __func__,
+-		      [event_description objectForKey:@"type"], error);
+-		return FALSE;
+-	}
+-
+-	WINPR_ASSERT(mfi);
+-
+-	if ([encoded_description length] > 32000 || (mfi->event_pipe_producer == -1))
+-		return FALSE;
+-
+-	uint32_t archived_data_len = (uint32_t)[encoded_description length];
+-
+-	// NSLog(@"writing %d bytes to input event pipe", archived_data_len);
++typedef struct
++{
++	IOSInputKind kind;
++	UINT32 x, y;
++	UINT16 flags, finger;
++} IOSInput;
+ 
+-	if (write(mfi->event_pipe_producer, &archived_data_len, 4) == -1)
++static BOOL merge_move(IOSInput *items, NSUInteger count, IOSInput next)
++{
++	while (count)
+ 	{
+-		NSLog(@"%s: Failed to write length descriptor to pipe.", __func__);
+-		return FALSE;
++		IOSInput *last = &items[--count];
++		if (next.kind == IOSTouchMove && last->kind == IOSTouchMove)
++		{
++			if (next.finger != last->finger)
++				continue;
++		}
++		else if (next.kind != IOSMouse || last->kind != IOSMouse ||
++		         next.flags != PTR_FLAGS_MOVE || last->flags != PTR_FLAGS_MOVE)
++			break;
++		*last = next;
++		return TRUE;
+ 	}
++	return FALSE;
++}
+ 
+-	if (write(mfi->event_pipe_producer, [encoded_description bytes], archived_data_len) == -1)
+-	{
+-		NSLog(@"%s: Failed to write %d bytes into the event queue (event type: %@).", __func__,
+-		      (int)[encoded_description length], [event_description objectForKey:@"type"]);
++static BOOL enqueue(mfInfo *mfi, IOSInput event)
++{
++	NSMutableData *queue = mfi->events;
++	if (!queue)
+ 		return FALSE;
++	@synchronized(queue)
++	{
++		NSUInteger count = queue.length / sizeof(event);
++		if (merge_move((IOSInput *)queue.mutableBytes, count, event))
++			mfi->mergedMoves++;
++		else
++			[queue appendBytes:&event length:sizeof(event)];
++		if (!count)
++			return SetEvent(mfi->handle);
+ 	}
+-
+ 	return TRUE;
+ }
+ 
+-#pragma mark -
+-#pragma mark Processing compacted input events (from connection thread runloop)
+-
+-static BOOL ios_events_handle_event(mfInfo *mfi, NSDictionary *event_description)
++BOOL ios_events_pointer(mfInfo *mfi, UINT16 flags, UINT16 x, UINT16 y)
+ {
+-	NSString *event_type = [event_description objectForKey:@"type"];
+-	BOOL should_continue = TRUE;
+-	rdpInput *input;
+-
+-	WINPR_ASSERT(mfi);
+-
+-	freerdp *instance = mfi->instance;
+-	WINPR_ASSERT(instance);
+-	WINPR_ASSERT(instance->context);
++	return enqueue(mfi, (IOSInput){.kind = IOSMouse, .x = x, .y = y, .flags = flags});
++}
+ 
+-	input = instance->context->input;
+-	WINPR_ASSERT(input);
++BOOL ios_events_touch(mfInfo *mfi, UINT16 finger, UINT16 x, UINT16 y, NSString *phase)
++{
++	IOSInput event = { .finger = finger, .x = x, .y = y };
++	if ([phase isEqualToString:@"down"])
++		event.kind = IOSTouchDown;
++	else if ([phase isEqualToString:@"move"])
++		event.kind = IOSTouchMove;
++	else if ([phase isEqualToString:@"up"])
++		event.kind = IOSTouchUp;
++	else if ([phase isEqualToString:@"cancel"])
++		event.kind = IOSTouchCancel;
++	else
++		return FALSE;
++	return enqueue(mfi, event);
++}
  
 -	if ([event_type isEqualToString:@"mouse"])
-+	if ([event_type isEqualToString:@"touch"])
-+	{
-+		// Serialize channel lifetime with DVC callbacks. UIKit only writes to the event pipe.
-+		@synchronized(mfi->session)
-+		{
-+			RdpeiClientContext *rdpei = mfi->context->rdpei;
-+			if (!rdpei)
-+				return TRUE;
-+
-+			NSString *phase = event_description[@"phase"];
-+			pcRdpeiTouchEvent sendTouch = NULL;
-+			if ([phase isEqualToString:@"down"])
-+				sendTouch = rdpei->TouchBegin;
-+			else if ([phase isEqualToString:@"move"])
-+				sendTouch = rdpei->TouchUpdate;
-+			else if ([phase isEqualToString:@"up"])
-+				sendTouch = rdpei->TouchEnd;
-+			else if ([phase isEqualToString:@"cancel"])
-+				sendTouch = rdpei->TouchCancel;
-+
-+			INT32 contactId = -1;
-+			if (!sendTouch ||
-+			    sendTouch(rdpei, [event_description[@"finger"] intValue],
-+			              [event_description[@"x"] intValue], [event_description[@"y"] intValue],
-+			              &contactId) != CHANNEL_RC_OK || contactId < 0)
-+				NSLog(@"RDPEI %@ failed", phase);
-+		}
-+	}
-+	else if ([event_type isEqualToString:@"mouse"])
++BOOL ios_events_send(mfInfo *mfi, NSDictionary *description)
++{
++	NSString *type = description[@"type"];
++	IOSInput event = {0};
++	if ([type isEqualToString:@"mouse"])
++		return ios_events_pointer(mfi, [description[@"flags"] unsignedShortValue],
++		                          [description[@"coord_x"] unsignedShortValue],
++		                          [description[@"coord_y"] unsignedShortValue]);
++	if ([type isEqualToString:@"keyboard"])
  	{
- 		if (!input->MouseEvent(input,
- 		                       [[event_description objectForKey:@"flags"] unsignedShortValue],
+-		if (!input->MouseEvent(input,
+-		                       [[event_description objectForKey:@"flags"] unsignedShortValue],
+-		                       [[event_description objectForKey:@"coord_x"] unsignedShortValue],
+-		                       [[event_description objectForKey:@"coord_y"] unsignedShortValue]))
++		event.flags = [description[@"flags"] unsignedShortValue];
++		if ([description[@"subtype"] isEqualToString:@"unicode"])
+ 		{
+-			// Returning an error here can terminate the connection.
+-			NSLog(@"%s: MouseEvent failed.", __func__);
++			event.kind = IOSUnicodeKey;
++			event.x = [description[@"unicode_char"] unsignedShortValue];
++		}
++		else if ([description[@"subtype"] isEqualToString:@"scancode"])
++		{
++			event.kind = IOSScan;
++			event.x = [description[@"scancode"] unsignedShortValue];
+ 		}
+-	}
+-	else if ([event_type isEqualToString:@"keyboard"])
+-	{
+-		if ([[event_description objectForKey:@"subtype"] isEqualToString:@"scancode"])
+-			freerdp_input_send_keyboard_event(
+-			    input, [[event_description objectForKey:@"flags"] unsignedShortValue],
+-			    [[event_description objectForKey:@"scancode"] unsignedShortValue]);
+-		else if ([[event_description objectForKey:@"subtype"] isEqualToString:@"unicode"])
+-			freerdp_input_send_unicode_keyboard_event(
+-			    input, [[event_description objectForKey:@"flags"] unsignedShortValue],
+-			    [[event_description objectForKey:@"unicode_char"] unsignedShortValue]);
+ 		else
+-			NSLog(@"%s: doesn't know how to send keyboard input with subtype %@", __func__,
+-			      [event_description objectForKey:@"subtype"]);
++			return FALSE;
+ 	}
+-	else if ([event_type isEqualToString:@"clipboard"])
+-	{
+-		mfContext *afc = mfi->context;
+-		afc->clipboardHasText = [[event_description objectForKey:@"has_text"] boolValue];
+-
+-		// before the channel is ready the monitor ready handler sends the list instead
+-		if (afc->cliprdr && afc->clipboardSync &&
+-		    (ios_cliprdr_send_client_format_list(afc->cliprdr) != CHANNEL_RC_OK))
+-			NSLog(@"%s: failed to send the clipboard format list.", __func__);
+-	}
+-	else if ([event_type isEqualToString:@"resize"])
+-		ios_disp_send_monitor_layout(mfi->context,
+-		                             [[event_description objectForKey:@"width"] unsignedIntValue],
+-		                             [[event_description objectForKey:@"height"] unsignedIntValue]);
+-	else if ([event_type isEqualToString:@"disconnect"])
+-		should_continue = FALSE;
+-	else
+-		NSLog(@"%s: unrecognized event type: %@", __func__, event_type);
+-
+-	return should_continue;
+-}
+-
+-BOOL ios_events_check_handle(mfInfo *mfi)
+-{
+-	WINPR_ASSERT(mfi);
+-
+-	if (WaitForSingleObject(mfi->handle, 0) != WAIT_OBJECT_0)
+-		return TRUE;
+-
+-	if (mfi->event_pipe_consumer == -1)
+-		return TRUE;
+-
+-	uint32_t archived_data_length = 0;
+-	ssize_t bytes_read;
+-
+-	// First, read the length of the blob
+-	bytes_read = read(mfi->event_pipe_consumer, &archived_data_length, 4);
+-
+-	if (bytes_read == -1 || archived_data_length < 1 || archived_data_length > 32000)
++	else if ([type isEqualToString:@"clipboard"])
+ 	{
+-		NSLog(@"%s: just read length descriptor. bytes_read=%ld, archived_data_length=%u", __func__,
+-		      bytes_read, archived_data_length);
+-		return FALSE;
++		event.kind = IOSClipboardState;
++		event.x = [description[@"has_text"] boolValue];
+ 	}
+-
+-	// NSLog(@"reading %d bytes from input event pipe", archived_data_length);
+-
+-	NSMutableData *archived_object_data =
+-	    [[NSMutableData alloc] initWithLength:archived_data_length];
+-	bytes_read =
+-	    read(mfi->event_pipe_consumer, [archived_object_data mutableBytes], archived_data_length);
+-
+-	if (bytes_read != archived_data_length)
++	else if ([type isEqualToString:@"resize"])
+ 	{
+-		NSLog(@"%s: attempted to read data; read %ld bytes but wanted %d bytes.", __func__,
+-		      bytes_read, archived_data_length);
+-		[archived_object_data release];
+-		return FALSE;
++		event.kind = IOSDisplaySize;
++		event.x = [description[@"width"] unsignedIntValue];
++		event.y = [description[@"height"] unsignedIntValue];
+ 	}
+-
+-	NSError *error = nil;
+-	NSDictionary *unarchived_object_data = [NSKeyedUnarchiver
+-	    unarchivedObjectOfClasses:[NSSet setWithObjects:[NSDictionary class], [NSString class],
+-	                                                    [NSNumber class], nil]
+-	                     fromData:archived_object_data
+-	                        error:&error];
+-	[archived_object_data release];
+-
+-	if (!unarchived_object_data)
++	else if ([type isEqualToString:@"background"])
+ 	{
+-		// just return TRUE and ignore data. (if return FALSE, sesison can be terminated)
+-		NSLog(@"%s: Failed to unarchive input event: %@", __func__, error);
+-		return TRUE;
++		event.kind = IOSVisibility;
++		event.x = [description[@"hidden"] boolValue];
+ 	}
+-
+-	return ios_events_handle_event(mfi, unarchived_object_data);
++	else if ([type isEqualToString:@"disconnect"])
++		event.kind = IOSDisconnect;
++	else
++		return FALSE;
++	return enqueue(mfi, event);
+ }
+ 
+-HANDLE ios_events_get_handle(mfInfo *mfi)
++static BOOL dispatch_input(mfInfo *mfi, IOSInput event)
+ {
+-	WINPR_ASSERT(mfi);
+-	return mfi->handle;
++	rdpContext *ctx = mfi->instance->context;
++	mfContext *afc = mfi->context;
++	rdpInput *input = ctx->input;
++	switch (event.kind)
++	{
++		case IOSTouchDown:
++		case IOSTouchMove:
++		case IOSTouchUp:
++		case IOSTouchCancel:
++			@synchronized(mfi->session)
++			{
++				RdpeiClientContext *rdpei = afc->rdpei;
++				if (!rdpei)
++					return TRUE;
++				pcRdpeiTouchEvent handlers[] = { rdpei->TouchBegin, rdpei->TouchUpdate,
++				                                 rdpei->TouchEnd, rdpei->TouchCancel };
++				pcRdpeiTouchEvent sendTouch = handlers[event.kind];
++				INT32 contactId = -1;
++				if (!sendTouch || sendTouch(rdpei, event.finger, (INT32)event.x,
++				                            (INT32)event.y, &contactId) != CHANNEL_RC_OK || contactId < 0)
++					NSLog(@"RDPEI input failed");
++			}
++			break;
++		case IOSMouse:
++			if (!input->MouseEvent(input, event.flags, (UINT16)event.x, (UINT16)event.y))
++				NSLog(@"MouseEvent failed");
++			break;
++		case IOSScan:
++			freerdp_input_send_keyboard_event(input, event.flags, (UINT16)event.x);
++			break;
++		case IOSUnicodeKey:
++			freerdp_input_send_unicode_keyboard_event(input, event.flags, (UINT16)event.x);
++			break;
++		case IOSClipboardState:
++			afc->clipboardHasText = event.x != 0;
++			if (afc->cliprdr && afc->clipboardSync &&
++			    ios_cliprdr_send_client_format_list(afc->cliprdr) != CHANNEL_RC_OK)
++				NSLog(@"Clipboard update failed");
++			break;
++		case IOSDisplaySize:
++			ios_disp_send_monitor_layout(afc, event.x, event.y);
++			break;
++		case IOSVisibility:
++		{
++			BOOL hidden = event.x != 0;
++			@synchronized(mfi->events)
++			{
++				mfi->background = hidden;
++				mfi->awaitingPicture = TRUE;
++			}
++			if (ctx->gdi && freerdp_settings_get_bool(ctx->settings, FreeRDP_SuppressOutput))
++			{
++				// Keep decoding in-flight rectangles while the server pauses new output.
++				if (!gdi_send_suppress_output(ctx->gdi, hidden))
++					NSLog(@"Could not change RDP output state");
++				if (!hidden && ctx->gdi->gfx && ctx->gdi->gfx->UpdateSurfaces)
++					(void)ctx->gdi->gfx->UpdateSurfaces(ctx->gdi->gfx);
++			}
++			break;
++		}
++		case IOSDisconnect:
++			return FALSE;
++	}
++	return TRUE;
+ }
+ 
+-// Sets up the event pipe
+-BOOL ios_events_create_pipe(mfInfo *mfi)
++BOOL ios_events_check_handle(mfInfo *mfi)
+ {
+-	int pipe_fds[2];
+-
+-	WINPR_ASSERT(mfi);
+-
+-	if (pipe(pipe_fds) == -1)
++	// Bound work per turn so graphics and transport handles stay responsive.
++	IOSInput batch[32];
++	NSUInteger length;
++	@synchronized(mfi->events)
+ 	{
+-		NSLog(@"%s: pipe failed.", __func__);
+-		return FALSE;
++		length = MIN(mfi->events.length, sizeof(batch));
++		if (length)
++		{
++			[mfi->events getBytes:batch length:length];
++			[mfi->events replaceBytesInRange:NSMakeRange(0, length) withBytes:NULL length:0];
++		}
++		if (!mfi->events.length)
++			(void)ResetEvent(mfi->handle);
+ 	}
+-
+-	mfi->event_pipe_consumer = pipe_fds[0];
+-	mfi->event_pipe_producer = pipe_fds[1];
+-	mfi->handle = CreateFileDescriptorEvent(nullptr, FALSE, FALSE, mfi->event_pipe_consumer,
+-	                                        WINPR_FD_READ | WINPR_FD_WRITE);
++	for (NSUInteger i = 0; i < length / sizeof(*batch); i++)
++		if (!dispatch_input(mfi, batch[i]))
++			return FALSE;
+ 	return TRUE;
+ }
+ 
+-void ios_events_free_pipe(mfInfo *mfi)
++BOOL ios_events_init(mfInfo *mfi)
+ {
+-	WINPR_ASSERT(mfi);
+-	int consumer_fd = mfi->event_pipe_consumer, producer_fd = mfi->event_pipe_producer;
++	mfi->events = [[NSMutableData alloc] initWithCapacity:64 * sizeof(IOSInput)];
++	mfi->handle = CreateEvent(NULL, TRUE, FALSE, NULL);
++	return mfi->handle && mfi->events;
++}
+ 
+-	mfi->event_pipe_consumer = mfi->event_pipe_producer = -1;
+-	close(producer_fd);
+-	close(consumer_fd);
+-	(void)CloseHandle(mfi->handle);
++void ios_events_free(mfInfo *mfi)
++{
++	[mfi->events release];
++	if (mfi->handle)
++		(void)CloseHandle(mfi->handle);
+ }
+diff --git a/client/iOS/FreeRDP/ios_freerdp_ui.m b/client/iOS/FreeRDP/ios_freerdp_ui.m
+index 59eb05a..b542314 100644
+--- a/client/iOS/FreeRDP/ios_freerdp_ui.m
++++ b/client/iOS/FreeRDP/ios_freerdp_ui.m
+@@ -210,10 +210,7 @@ BOOL ios_ui_end_paint(rdpContext *context)
+ 	CGRect dirty_rect =
+ 	    CGRectMake(hwnd->invalid->x, hwnd->invalid->y, hwnd->invalid->w, hwnd->invalid->h);
+ 
+-	if (!hwnd->invalid->null)
+-		[mfi->session performSelectorOnMainThread:@selector(setNeedsDisplayInRectAsValue:)
+-		                               withObject:[NSValue valueWithCGRect:dirty_rect]
+-		                            waitUntilDone:NO];
++	[mfi->session queueDamage:dirty_rect];
+ 
+ 	return TRUE;
+ }
 diff --git a/client/iOS/Misc/Utils.m b/client/iOS/Misc/Utils.m
 index a88879f..1d447da 100644
 --- a/client/iOS/Misc/Utils.m
@@ -605,7 +1236,7 @@ index a88879f..1d447da 100644
  	return array;
  }
 diff --git a/client/iOS/Models/RDPSession.h b/client/iOS/Models/RDPSession.h
-index f49df81..53663e2 100644
+index f49df81..691079a 100644
 --- a/client/iOS/Models/RDPSession.h
 +++ b/client/iOS/Models/RDPSession.h
 @@ -26,6 +26,7 @@ extern NSString *TSXSessionDidFailToConnectNotification;
@@ -616,7 +1247,16 @@ index f49df81..53663e2 100644
  - (void)session:(RDPSession *)session didFailToConnect:(int)reason;
  - (void)sessionWillConnect:(RDPSession *)session;
  - (void)sessionDidConnect:(RDPSession *)session;
-@@ -78,6 +79,7 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -69,6 +70,8 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ 
+ 	// flag if the session is suspended
+ 	BOOL _suspended;
++	BOOL _paintQueued;
++	CGRect _queuedDamage;
+ 
+ 	// flag that specifies whether the RDP toolbar is visible
+ 	BOOL _toolbar_visible;
+@@ -78,6 +81,7 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  @property(readonly) ComputerBookmark *bookmark;
  @property(assign) id<RDPSessionDelegate> delegate;
  @property(assign) BOOL toolbarVisible;
@@ -624,7 +1264,26 @@ index f49df81..53663e2 100644
  @property(readonly) CGContextRef bitmapContext;
  @property(readonly) NSCondition *uiRequestCompleted;
  
-@@ -131,4 +133,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -103,6 +107,8 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ 
+ // send input event to the server
+ - (void)sendInputEvent:(NSDictionary *)event;
++- (void)sendPointer:(UINT16)flags position:(CGPoint)position;
++- (void)sendFinger:(UINT16)finger phase:(NSString *)phase position:(CGPoint)position;
+ 
+ // tell the server whether the local clipboard has text
+ - (void)sendClipboardHasText:(BOOL)hasText;
+@@ -111,7 +117,8 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ - (void)sendMonitorLayoutWithSize:(CGSize)size;
+ 
+ // session needs a refresh of its view
+-- (void)setNeedsDisplayInRectAsValue:(NSValue *)rect_value;
++- (void)queueDamage:(CGRect)rect;
++- (void)sessionWillDisconnect;
+ 
+ // handle cursor updated event
+ - (void)setRemoteCursor:(RDPCursor *)cursor;
+@@ -131,4 +138,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  // returns the session's name (usually the label of the bookmark the session was created with)
  - (NSString *)sessionName;
  
@@ -636,7 +1295,7 @@ index f49df81..53663e2 100644
 +
  @end
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index 44048ef..56ba07f 100644
+index 44048ef..9797d3e 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
 @@ -12,6 +12,11 @@
@@ -710,7 +1369,7 @@ index 44048ef..56ba07f 100644
  
  	if (!addArgument(&argc, &argv, "/cache:bitmap:on,glyph:on"))
  		goto out_free;
-@@ -392,6 +418,15 @@ out_free:
+@@ -392,16 +418,40 @@ out_free:
  #pragma mark -
  #pragma mark Input events
  
@@ -723,10 +1382,76 @@ index 44048ef..56ba07f 100644
 +		[[self delegate] sessionTouchAvailabilityChanged:self];
 +}
 +
++- (void)sendPointer:(UINT16)flags position:(CGPoint)position
++{
++	mfInfo *mfi = [self mfi];
++	if (mfi->connection_state == TSXConnectionConnected)
++		ios_events_pointer(mfi, flags, (UINT16)lrint(position.x), (UINT16)lrint(position.y));
++}
++
++- (void)sendFinger:(UINT16)finger phase:(NSString *)phase position:(CGPoint)position
++{
++	mfInfo *mfi = [self mfi];
++	if (mfi->connection_state == TSXConnectionConnected)
++		ios_events_touch(mfi, finger, (UINT16)position.x, (UINT16)position.y, phase);
++}
++
  - (void)sendInputEvent:(NSDictionary *)eventDescriptor
  {
- 	if ([self mfi]->connection_state == TSXConnectionConnected)
-@@ -485,6 +520,161 @@ out_free:
+-	if ([self mfi]->connection_state == TSXConnectionConnected)
++	if ([self mfi]->connection_state == TSXConnectionConnected ||
++	    [eventDescriptor[@"type"] isEqualToString:@"background"])
+ 		ios_events_send([self mfi], eventDescriptor);
+ }
+ 
+ - (void)sendClipboardHasText:(BOOL)hasText
+ {
+ 	// not sendInputEvent: the first check runs in sessionDidConnect, before the state is
+-	// connected; the event waits in the pipe until the run loop starts
++	// connected; the event waits in the queue until the run loop starts
+ 	ios_events_send([self mfi],
+ 	                [NSDictionary dictionaryWithObjectsAndKeys:@"clipboard", @"type",
+ 	                                                           [NSNumber numberWithBool:hasText],
+@@ -420,10 +470,35 @@ out_free:
+ #pragma mark -
+ #pragma mark Server events (main thread)
+ 
+-- (void)setNeedsDisplayInRectAsValue:(NSValue *)rect_value
++- (void)queueDamage:(CGRect)rect
++{
++	// Coalesce at the thread boundary, not just at the display link.
++	@synchronized(self)
++	{
++		if (_paintQueued)
++		{
++			_queuedDamage = CGRectUnion(_queuedDamage, rect);
++			return;
++		}
++		_queuedDamage = rect;
++		_paintQueued = YES;
++	}
++	dispatch_async(dispatch_get_main_queue(), ^{
++	    CGRect damage;
++	    @synchronized(self)
++	    {
++		    damage = _queuedDamage;
++		    _paintQueued = NO;
++	    }
++	    if ([[self delegate] respondsToSelector:@selector(session:needsRedrawInRect:)])
++		    [[self delegate] session:self needsRedrawInRect:damage];
++	});
++}
++
++- (void)sessionWillDisconnect
+ {
+-	if ([[self delegate] respondsToSelector:@selector(session:needsRedrawInRect:)])
+-		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
++	if ([[self delegate] respondsToSelector:@selector(sessionWillDisconnect:)])
++		[[self delegate] sessionWillDisconnect:self];
+ }
+ 
+ - (void)setRemoteCursor:(RDPCursor *)cursor
+@@ -485,6 +560,174 @@ out_free:
  	return _name;
  }
  
@@ -750,7 +1475,8 @@ index 44048ef..56ba07f 100644
 +                                prevTxBytes:(uint64_t *)prevTxBytes
 +                                 prevFrames:(uint64_t *)prevFrames
 +{
-+	if (!_freerdp || !_freerdp->context || !_freerdp->context->settings)
++	if (!_freerdp || !_freerdp->context || !_freerdp->context->settings ||
++	    [self connectionState] != TSXConnectionConnected)
 +		return @"Session initializing...";
 +
 +	rdpContext *ctx = _freerdp->context;
@@ -761,6 +1487,16 @@ index 44048ef..56ba07f 100644
 +
 +	const uint64_t rxBytes = ios_stat_by_name(ctx, "NETWORK_BYTES_RECEIVED");
 +	const uint64_t txBytes = ios_stat_by_name(ctx, "NETWORK_BYTES_SENT");
++	mfInfo *info = [self mfi];
++	UINT32 merged, recoveries;
++	NSUInteger pending;
++	@synchronized(info->events)
++	{
++		merged = info->mergedMoves;
++		recoveries = info->recoveries;
++		pending = info->events.length;
++	}
++	const uint64_t baseMs = ios_stat_by_name(ctx, "NETWORK_RTT_BASE_MS");
 +	const uint64_t rttMs = ios_stat_by_name(ctx, "NETWORK_RTT_AVERAGE_MS");
 +	const uint64_t capsVer = ios_stat_by_name(ctx, "GFX_CAPS_VERSION");
 +	const uint64_t framesDecoded = ios_stat_by_name(ctx, "RDPGFX_FRAMES_DECODED");
@@ -876,20 +1612,22 @@ index 44048ef..56ba07f 100644
 +	return [NSString
 +	    stringWithFormat:@"%ux%u (%ubpp) | GFX %s | %s%@ | %@\n"
 +	                     @"RX %.2f Mbps (%.1f MB) | TX %.0f kbps | RTT %llu ms\n"
-+	                     @"%.1f fps | dec %.2f/%.2f ms | unack %llu | 444:%llu 420:%llu prog:%llu",
++	                     @"%.1f fps | dec %.2f/%.2f ms | unack %llu | 444:%llu 420:%llu prog:%llu\n"
++	                     @"RTT base %llu ms | input %lu B | merged %u | video resets %u",
 +	                     width, height, bpp, capsStr ? capsStr : "?", primaryCodecLabel,
 +	                     backendPart, self.nativeTouchAvailable ? @"RDPEI" : @"Mouse",
 +	                     rxMbps, totalRxMB, txKbps, (unsigned long long)rttMs, fps,
 +	                     avgDecodeMs, maxDecodeMs, (unsigned long long)framesUnack,
 +	                     (unsigned long long)(cntAvc444 + cntAvc444v2),
-+	                     (unsigned long long)cntAvc420, (unsigned long long)cntProg];
++	                     (unsigned long long)cntAvc420, (unsigned long long)cntProg, (unsigned long long)baseMs,
++	                     (unsigned long)pending, (unsigned)merged, (unsigned)recoveries];
 +}
 +
  @end
  
  #pragma mark -
 diff --git a/client/iOS/Views/RDPSessionView.h b/client/iOS/Views/RDPSessionView.h
-index 722bccc..b35f035 100644
+index 722bccc..ea5fa3c 100644
 --- a/client/iOS/Views/RDPSessionView.h
 +++ b/client/iOS/Views/RDPSessionView.h
 @@ -11,8 +11,6 @@
@@ -901,7 +1639,7 @@ index 722bccc..b35f035 100644
  @interface RDPSessionView : UIView
  {
  	RDPSession *_session;
-@@ -23,10 +21,6 @@
+@@ -23,10 +21,9 @@
  - (void)setSession:(RDPSession *)session;
  - (void)prepareForBitmapContextChange;
  - (void)setNeedsDisplayInRemoteRect:(CGRect)rect;
@@ -911,10 +1649,13 @@ index 722bccc..b35f035 100644
 -- (void)hideRemoteCursor;
 -- (void)setDefaultRemoteCursor;
 +- (void)cancelRemoteTouches;
++- (void)pauseDisplay;
++- (void)resumeDisplay;
++- (NSString *)renderStatistics;
  
  @end
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 71f36d9..6d82f9f 100644
+index 71f36d9..2134d73 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
 @@ -9,7 +9,6 @@
@@ -925,13 +1666,21 @@ index 71f36d9..6d82f9f 100644
  #import "RDPKeyboard.h"
  
  #include <winpr/wtypes.h>
-@@ -40,9 +39,11 @@
+@@ -40,9 +39,19 @@
  	CGRect _pendingDirtyRect;
  	BOOL _hasPendingDirtyRect;
  	CGSize _drawableSize;
 -	UIImageView *_cursorImageView;
 -	CGPoint _cursorPosition;
 -	CGPoint _cursorHotspot;
++	BOOL _pausedForBackground;
++	BOOL _gpuBusy;
++	NSUInteger _generation;
++	NSUInteger _retryCount;
++	NSUInteger _coalesced;
++	NSUInteger _presented;
++	double _lastPresentMS;
++	double _sampleTime;
 +	// Keep each external ID stable until up/cancel, even when fingers cross.
 +	UITouch *_fingers[2];
 +	int _fingerIDs[2];
@@ -940,7 +1689,7 @@ index 71f36d9..6d82f9f 100644
  }
  
  - (void)configureMetal;
-@@ -100,64 +101,94 @@
+@@ -100,64 +109,92 @@
  	_pendingDirtyRect = CGRectNull;
  	_hasPendingDirtyRect = NO;
  	_drawableSize = CGSizeZero;
@@ -969,9 +1718,7 @@ index 71f36d9..6d82f9f 100644
 -	                                      _cursorPosition.y - _cursorHotspot.y, [image size].width,
 -	                                      [image size].height)];
 -	[self bringSubviewToFront:_cursorImageView];
-+	CGPoint point = _lastPoints[slot];
-+	[_session sendInputEvent:@{@"type": @"touch", @"phase": phase, @"finger": @(_fingerIDs[slot]),
-+	                           @"x": @(point.x), @"y": @(point.y)}];
++	[_session sendFinger:(UINT16)_fingerIDs[slot] phase:phase position:_lastPoints[slot]];
  }
  
 -- (void)setRemoteCursor:(RDPCursor *)cursor
@@ -994,18 +1741,18 @@ index 71f36d9..6d82f9f 100644
 +{
 +	if (![_session nativeTouchAvailable])
 +		return;
- 
--	_cursorHotspot = [cursor hotspot];
--	[_cursorImageView setImage:[cursor image]];
--	[_cursorImageView setHidden:NO];
--	[self updateRemoteCursorFrame];
++
 +	// The view's unzoomed bounds match the remote framebuffer, including Retina.
 +	CGSize size = [self bounds].size;
 +	for (UITouch *touch in touches)
 +	{
 +		if (touch.type != UITouchTypeDirect)
 +			continue;
-+
+ 
+-	_cursorHotspot = [cursor hotspot];
+-	[_cursorImageView setImage:[cursor image]];
+-	[_cursorImageView setHidden:NO];
+-	[self updateRemoteCursorFrame];
 +		BOOL down = [phase isEqualToString:@"down"];
 +		NSUInteger i = 0;
 +		while (i < 2 && _fingers[i] != (down ? nil : touch))
@@ -1071,7 +1818,7 @@ index 71f36d9..6d82f9f 100644
  }
  
  - (void)configureMetal
-@@ -224,7 +255,10 @@
+@@ -224,13 +261,45 @@
  	_displayLinkTarget = [[RDPSessionDisplayLinkTarget alloc] initWithView:self];
  	_displayLink = [[CADisplayLink displayLinkWithTarget:_displayLinkTarget
  	                                            selector:@selector(displayLinkDidFire:)] retain];
@@ -1083,7 +1830,168 @@ index 71f36d9..6d82f9f 100644
  	[_displayLink setPaused:YES];
  	[_displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
  }
-@@ -499,7 +533,8 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+ 
++- (void)pauseDisplay
++{
++	_pausedForBackground = YES;
++	[_displayLink setPaused:YES];
++}
++
++- (void)resumeDisplay
++{
++	if (_pausedForBackground && _session && _desktopTexture)
++	{
++		// Invalidate the old generation even if a backgrounded GPU command never completed.
++		[self configureDesktopTexture];
++	}
++	_pausedForBackground = NO;
++	[self setNeedsDisplayInRemoteRect:self.bounds];
++}
++
++- (NSString *)renderStatistics
++{
++	double now = CACurrentMediaTime();
++	double rate = _sampleTime > 0 && now > _sampleTime ? _presented / (now - _sampleTime) : 0;
++	_sampleTime = now;
++	_presented = 0;
++	return [NSString stringWithFormat:@"Metal %.1f fps | last %.1f ms | merged %lu | retry %lu",
++	        rate, _lastPresentMS, (unsigned long)_coalesced, (unsigned long)_retryCount];
++}
++
+ - (void)configureDesktopTexture
+ {
++	_generation++;
++	_gpuBusy = NO;
+ 	[_desktopTexture release];
+ 	_desktopTexture = nil;
+ 
+@@ -255,6 +324,8 @@
+ 
+ - (void)prepareForBitmapContextChange
+ {
++	_generation++;
++	_gpuBusy = NO;
+ 	[_displayLink setPaused:YES];
+ 	_hasPendingDirtyRect = NO;
+ 	_pendingDirtyRect = CGRectNull;
+@@ -272,6 +343,8 @@
+ 	if (CGRectIsNull(rect) || CGRectIsEmpty(rect))
+ 		return;
+ 
++	if (_hasPendingDirtyRect)
++		_coalesced++;
+ 	_pendingDirtyRect = _hasPendingDirtyRect ? CGRectUnion(_pendingDirtyRect, rect) : rect;
+ 	_hasPendingDirtyRect = YES;
+ 	[self scheduleRender];
+@@ -279,7 +352,7 @@
+ 
+ - (void)scheduleRender
+ {
+-	if ([self window] && _displayLink && _hasPendingDirtyRect)
++	if ([self window] && !_pausedForBackground && !_gpuBusy && _displayLink && _hasPendingDirtyRect)
+ 		[_displayLink setPaused:NO];
+ }
+ 
+@@ -309,7 +382,9 @@
+ - (void)renderDisplayLink:(CADisplayLink *)displayLink
+ {
+ 	(void)displayLink;
+-	if (!_hasPendingDirtyRect || !_desktopTexture || !_pipelineState)
++	if (!_hasPendingDirtyRect || !_desktopTexture || !_pipelineState || _gpuBusy ||
++	    _pausedForBackground || !self.window ||
++	    self.window.windowScene.activationState == UISceneActivationStateBackground)
+ 	{
+ 		[_displayLink setPaused:YES];
+ 		return;
+@@ -323,9 +398,15 @@
+ 		return;
+ 	}
+ 
++	// Acquire resources before consuming damage. Keep the link alive on transient failure.
++	id<CAMetalDrawable> drawable = [(CAMetalLayer *)self.layer nextDrawable];
++	id<MTLCommandBuffer> commandBuffer = drawable ? [_commandQueue commandBuffer] : nil;
++	if (!commandBuffer)
++	{
++		_retryCount++;
++		return;
++	}
+ 	CGRect dirtyRect = _pendingDirtyRect;
+-	_pendingDirtyRect = CGRectNull;
+-	_hasPendingDirtyRect = NO;
+ 	NSUInteger x = (NSUInteger)CGRectGetMinX(dirtyRect);
+ 	NSUInteger y = (NSUInteger)CGRectGetMinY(dirtyRect);
+ 	NSUInteger width = (NSUInteger)CGRectGetWidth(dirtyRect);
+@@ -338,32 +419,56 @@
+ 	                     withBytes:source + (y * bytesPerRow) + (x * bytesPerPixel)
+ 	                   bytesPerRow:bytesPerRow];
+ 
+-	id<CAMetalDrawable> drawable = [(CAMetalLayer *)[self layer] nextDrawable];
+-	if (!drawable)
+-	{
+-		_pendingDirtyRect = dirtyRect;
+-		_hasPendingDirtyRect = YES;
+-		[_displayLink setPaused:YES];
+-		return;
+-	}
+-
+ 	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+ 	[[pass colorAttachments][0] setTexture:[drawable texture]];
+ 	[[pass colorAttachments][0] setLoadAction:MTLLoadActionClear];
+ 	[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
+ 	[[pass colorAttachments][0] setClearColor:MTLClearColorMake(0.0, 0.0, 0.0, 1.0)];
+ 
+-	id<MTLCommandBuffer> commandBuffer = [_commandQueue commandBuffer];
+ 	id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
++	if (!encoder)
++	{
++		_retryCount++;
++		return;
++	}
+ 	[encoder setRenderPipelineState:_pipelineState];
+ 	[encoder setFragmentTexture:_desktopTexture atIndex:0];
+ 	[encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+ 	[encoder endEncoding];
++	// One reader of the shared texture at a time. Accumulate updates in the
++	// framebuffer until the GPU is done, then upload the newest dirty region.
++	_pendingDirtyRect = CGRectNull;
++	_hasPendingDirtyRect = NO;
++	_gpuBusy = YES;
++	[_displayLink setPaused:YES];
++	NSUInteger generation = _generation;
++	CFTimeInterval submitted = CACurrentMediaTime();
++	[drawable addPresentedHandler:^(id<MTLDrawable> frame) {
++	    double shown = frame.presentedTime;
++	    dispatch_async(dispatch_get_main_queue(), ^{
++	        if (generation == self->_generation && shown >= submitted)
++	        {
++		        self->_lastPresentMS = (shown - submitted) * 1000;
++		        self->_presented++;
++	        }
++	    });
++	}];
++	[commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
++	    BOOL failed = buffer.status == MTLCommandBufferStatusError;
++	    dispatch_async(dispatch_get_main_queue(), ^{
++	        if (generation != self->_generation)
++		        return;
++	        self->_gpuBusy = NO;
++	        if (failed)
++	        {
++		        self->_retryCount++;
++		        [self setNeedsDisplayInRemoteRect:self.bounds];
++	        }
++	        [self scheduleRender];
++	    });
++	}];
+ 	[commandBuffer presentDrawable:drawable];
+ 	[commandBuffer commit];
+-
+-	if (!_hasPendingDirtyRect)
+-		[_displayLink setPaused:YES];
+ }
+ 
+ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+@@ -499,7 +604,8 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
  	[_pipelineState release];
  	[_commandQueue release];
  	[_metalDevice release];
