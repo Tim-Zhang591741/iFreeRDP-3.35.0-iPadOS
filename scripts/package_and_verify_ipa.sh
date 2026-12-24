@@ -66,11 +66,11 @@ fi
 
 {
   echo "=================================================================="
-  echo "iFreeRDP 3.35.0 iPadOS ARM64 IPA Integrity & Verification Report"
+  echo "iFreeRDP upstream test IPA Integrity & Verification Report"
   echo "Generated UTC: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   echo "Xcode: $(xcodebuild -version | tr '\n' ' ')"
   echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
-  echo "FreeRDP Commit: $(git -C "${FREERDP_SRC}" rev-parse HEAD)"
+  echo "FreeRDP master 8f9b706b36396b012128da5f82bdd4ef53b8a658 with the four patches"
   echo "=================================================================="
   echo ""
 } > "${REPORT}"
@@ -188,13 +188,16 @@ AVCODEC_BIN="${STAGE_APP}/Frameworks/avcodec.framework/avcodec"
 
 nm -gU "${FREERDP_BIN}" | grep "_avc420_decompress" >/dev/null || fail "_avc420_decompress missing from freerdp3"
 nm -gU "${FREERDP_BIN}" | grep "_avc444_decompress" >/dev/null || fail "_avc444_decompress missing from freerdp3"
-nm -gU "${FREERDP_BIN}" | grep "_freerdp_hevc_context_get_picture" >/dev/null || fail "HEVC decoder missing from freerdp3"
-strings "${FREERDP_BIN}" | grep "AV1 sequence header too short" >/dev/null || fail "AV1 VideoToolbox decoder missing from freerdp3"
 strings "${CLIENT_BIN}" | grep "Microphone access denied by user" >/dev/null || fail "Microphone input missing from freerdp-client3"
+strings "${STAGE_APP}/iFreeRDP" | grep "handleTrackpad:" >/dev/null || fail "Smooth scrolling missing from the app"
+/usr/libexec/PlistBuddy -c 'Print :TSXDefaultComputerBookmarkSettings:smooth_scrolling' "${STAGE_APP}/Defaults.plist" | grep -q true \
+  || fail "Smooth scrolling is not on by default"
+[[ "${BUNDLE_ID}" == "com.freerdp.ifreerdp.upstreamtest" ]] || fail "The test app would replace the regular one: ${BUNDLE_ID}"
+pass "Microphone, smooth scrolling and the separate bundle ID are in the test app"
 strings "${FREERDP_BIN}" | grep "VideoToolbox" >/dev/null || fail "VideoToolbox H.264 subsystem missing from freerdp3"
 strings "${FREERDP_BIN}" | grep "libavcodec" >/dev/null || fail "FFmpeg libavcodec H.264 subsystem missing from freerdp3"
 strings "${AVCODEC_BIN}" | grep "h264" >/dev/null || fail "H.264 decoder missing from embedded FFmpeg avcodec"
-pass "Codecs verified in binaries: avc444_decompress, avc420_decompress, HEVC, VideoToolbox hardware decoder, and FFmpeg libavcodec H.264"
+pass "Codecs verified in binaries: avc444_decompress, avc420_decompress, VideoToolbox hardware decoder, and FFmpeg libavcodec H.264"
 
 {
   echo ""
@@ -205,8 +208,6 @@ pass "Codecs verified in binaries: avc444_decompress, avc420_decompress, HEVC, V
   echo "${ALL_OTOOL}"
 } >> "${REPORT}"
 
-"$(dirname "$0")/check_metal_shaders.sh" "${FREERDP_SRC}" || fail "Metal shaders do not compile"
-pass "Metal shaders compile for iOS 15"
 
 # 7. Package SideStore-compatible IPA using ditto
 rm -f "${IPA_PATH}"
@@ -236,3 +237,6 @@ IPA_SHA256="$(shasum -a 256 "${IPA_PATH}" | awk '{print $1}')"
 } | tee -a "${REPORT}"
 
 echo "=== IPA packaging and verification succeeded! ==="
+
+# 8. The patches one by one. Only reported, the app is usable without this.
+"$(dirname "$0")/check_patches.sh" "${FREERDP_SRC}" "$(cd "$(dirname "$0")/../patches" && pwd)" 2>&1 | tee -a "${REPORT}" || true

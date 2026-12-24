@@ -1,0 +1,171 @@
+diff --git a/client/iOS/cmake/ExternalDeps.cmake b/client/iOS/cmake/ExternalDeps.cmake
+index f9d8722..5559dce 100644
+--- a/client/iOS/cmake/ExternalDeps.cmake
++++ b/client/iOS/cmake/ExternalDeps.cmake
+@@ -7,7 +7,7 @@ list(APPEND CMAKE_PREFIX_PATH ${DEPS_INSTALL_DIR})
+ 
+ option(WITH_OPENSSL "Build and enable OpenSSL" ON)
+ option(WITH_FFMPEG "Build and enable FFmpeg codec support" ON)
+-option(WITH_OPENH264 "Build and enable OpenH264 codec support" ON)
++option(WITH_OPENH264 "Build and enable OpenH264 codec support" OFF)
+ option(WITH_CJSON "Build cJSON for Azure AD (AAD) support" ON)
+ option(WITH_OPUS "Build Opus audio codec" ON)
+ option(WITH_PNG "Build libpng image support" ON)
+@@ -72,6 +72,16 @@ if(DEFINED CMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY)
+        -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY:STRING=${CMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY}
+   )
+ endif()
++if(DEFINED CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED)
++  list(APPEND IOS_CMAKE_ARGS
++       -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED:STRING=${CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED}
++  )
++endif()
++if(DEFINED CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED)
++  list(APPEND IOS_CMAKE_ARGS
++       -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED:STRING=${CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED}
++  )
++endif()
+ 
+ set(IOS_NATIVE_DEPS "")
+ 
+diff --git a/client/iOS/cmake/ExternalFFmpeg.cmake b/client/iOS/cmake/ExternalFFmpeg.cmake
+index b6dd1ea..2c559d4 100644
+--- a/client/iOS/cmake/ExternalFFmpeg.cmake
++++ b/client/iOS/cmake/ExternalFFmpeg.cmake
+@@ -1,6 +1,12 @@
+ include(ExternalProject)
++include(ProcessorCount)
+ include(DepVersions)
+ 
++ProcessorCount(_ff_jobs)
++if(NOT _ff_jobs OR _ff_jobs LESS 1)
++  set(_ff_jobs 4)
++endif()
++
+ set(_ff_arch "arm64")
+ 
+ if(PLATFORM MATCHES "SIMULATOR")
+@@ -18,8 +24,26 @@ endif()
+ execute_process(
+   COMMAND xcrun --sdk ${_ff_sdk} --show-sdk-path OUTPUT_VARIABLE _ff_sysroot OUTPUT_STRIP_TRAILING_WHITESPACE
+ )
++execute_process(
++  COMMAND xcrun --sdk ${_ff_sdk} --find clang OUTPUT_VARIABLE _ff_clang OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++if(NOT _ff_clang)
++  set(_ff_clang "clang")
++endif()
++
++execute_process(
++  COMMAND xcrun --sdk macosx --show-sdk-path OUTPUT_VARIABLE _ff_host_sysroot OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++execute_process(
++  COMMAND xcrun --sdk macosx --find clang OUTPUT_VARIABLE _ff_host_clang OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++if(NOT _ff_host_clang)
++  set(_ff_host_clang "clang")
++endif()
+ 
+ set(_ff_flags "-arch ${_ff_arch} ${_ff_min} -isysroot ${_ff_sysroot} ${_ff_triple}")
++set(_ff_host_flags "-isysroot ${_ff_host_sysroot}")
++set(_ff_env --unset=SDKROOT --unset=IPHONEOS_DEPLOYMENT_TARGET --unset=MACOSX_DEPLOYMENT_TARGET)
+ 
+ if(BUILD_SHARED_LIBS)
+   set(EXTRA_ARGS --disable-static --enable-shared)
+@@ -36,13 +60,16 @@ ExternalProject_Add(
+   URL https://github.com/FFmpeg/FFmpeg/archive/refs/tags/${FFMPEG_VERSION}.tar.gz
+   URL_HASH ${FFMPEG_HASH}
+   CONFIGURE_COMMAND
++    ${CMAKE_COMMAND} -E env ${_ff_env}
+     <SOURCE_DIR>/configure --prefix=${DEPS_INSTALL_DIR} --enable-cross-compile --target-os=darwin --arch=${_ff_arch}
+-    --cc=clang --sysroot=${_ff_sysroot} "--extra-cflags=${_ff_flags}" "--extra-ldflags=${_ff_flags}" --disable-gpl
+-    ${EXTRA_ARGS} --enable-pic --disable-x86asm --disable-programs --disable-doc --disable-debug --disable-network
+-    --disable-autodetect --disable-everything --disable-avdevice --disable-avformat --disable-avfilter --enable-swscale
+-    --enable-swresample --enable-avcodec --enable-avutil --enable-decoder=h264 --enable-parser=h264
+-    --enable-decoder=hevc --enable-parser=hevc --enable-videotoolbox --enable-hwaccel=h264_videotoolbox
+-    --enable-hwaccel=hevc_videotoolbox --libdir=${DEPS_INSTALL_DIR}/${CMAKE_INSTALL_LIBDIR}
+-  BUILD_COMMAND make -j
+-  INSTALL_COMMAND make -j install
++    --cc=${_ff_clang} --as=${_ff_clang} --sysroot=${_ff_sysroot} "--extra-cflags=${_ff_flags}"
++    "--extra-ldflags=${_ff_flags}" --host-cc=${_ff_host_clang} "--host-cflags=${_ff_host_flags}"
++    "--host-ldflags=${_ff_host_flags}" --disable-gpl ${EXTRA_ARGS} --enable-pic --disable-x86asm --disable-programs
++    --disable-doc --disable-debug --disable-network --disable-autodetect --disable-everything --disable-avdevice
++    --disable-avformat --disable-avfilter --enable-swscale --enable-swresample --enable-avcodec --enable-avutil
++    --enable-decoder=h264 --enable-parser=h264 --enable-decoder=hevc --enable-parser=hevc --enable-videotoolbox
++    --enable-hwaccel=h264_videotoolbox --enable-hwaccel=hevc_videotoolbox
++    --libdir=${DEPS_INSTALL_DIR}/${CMAKE_INSTALL_LIBDIR}
++  BUILD_COMMAND ${CMAKE_COMMAND} -E env ${_ff_env} make -j${_ff_jobs}
++  INSTALL_COMMAND ${CMAKE_COMMAND} -E env ${_ff_env} make install
+ )
+diff --git a/client/iOS/cmake/ExternalLibPNG.cmake b/client/iOS/cmake/ExternalLibPNG.cmake
+index 48f8b2d..1673211 100644
+--- a/client/iOS/cmake/ExternalLibPNG.cmake
++++ b/client/iOS/cmake/ExternalLibPNG.cmake
+@@ -4,5 +4,5 @@ include(DepVersions)
+ ExternalProject_Add(
+   libpng URL https://github.com/pnggroup/libpng/archive/refs/tags/${PNG_VERSION}.tar.gz URL_HASH ${PNG_HASH}
+   LIST_SEPARATOR | DOWNLOAD_EXTRACT_TIMESTAMP OFF CMAKE_CACHE_ARGS ${IOS_CMAKE_CACHE_ARGS}
+-  CMAKE_ARGS ${IOS_CMAKE_ARGS} -DPNG_TESTS:BOOL=OFF -DPNG_TOOLS:BOOL=OFF
++  CMAKE_ARGS ${IOS_CMAKE_ARGS} -DPNG_TESTS:BOOL=OFF -DPNG_TOOLS:BOOL=OFF -DPNG_FRAMEWORK:BOOL=OFF
+ )
+diff --git a/client/iOS/cmake/ExternalOpenSSL.cmake b/client/iOS/cmake/ExternalOpenSSL.cmake
+index 4970407..67e03ef 100644
+--- a/client/iOS/cmake/ExternalOpenSSL.cmake
++++ b/client/iOS/cmake/ExternalOpenSSL.cmake
+@@ -1,6 +1,12 @@
+ include(ExternalProject)
++include(ProcessorCount)
+ include(DepVersions)
+ 
++ProcessorCount(_ossl_jobs)
++if(NOT _ossl_jobs OR _ossl_jobs LESS 1)
++  set(_ossl_jobs 4)
++endif()
++
+ set(_ossl_arch "${CMAKE_OSX_ARCHITECTURES}")
+ 
+ if(PLATFORM MATCHES "SIMULATOR")
+@@ -13,7 +19,11 @@ if(PLATFORM MATCHES "SIMULATOR")
+ else()
+   set(_ossl_sdk "iphoneos")
+   set(_ossl_platform "iPhoneOS")
+-  set(_ossl_config_args "iphoneos-cross")
++  if(_ossl_arch STREQUAL "arm64")
++    set(_ossl_config_args "ios64-cross")
++  else()
++    set(_ossl_config_args "iphoneos-cross")
++  endif()
+   set(_ossl_cc_extra "-miphoneos-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+ endif()
+ 
+@@ -21,12 +31,20 @@ execute_process(COMMAND xcode-select -print-path OUTPUT_VARIABLE _xcode_dev OUTP
+ execute_process(
+   COMMAND xcrun --sdk ${_ossl_sdk} --show-sdk-version OUTPUT_VARIABLE _ossl_sdk_ver OUTPUT_STRIP_TRAILING_WHITESPACE
+ )
++execute_process(
++  COMMAND xcrun --sdk ${_ossl_sdk} --find clang OUTPUT_VARIABLE _ossl_clang OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++if(NOT _ossl_clang)
++  set(_ossl_clang "${_xcode_dev}/usr/bin/gcc")
++endif()
+ 
+ set(_ossl_cross_top "${_xcode_dev}/Platforms/${_ossl_platform}.platform/Developer")
+ set(_ossl_cross_sdk "${_ossl_platform}${_ossl_sdk_ver}.sdk")
+-set(_ossl_cc "${_xcode_dev}/usr/bin/gcc -arch ${_ossl_arch} ${_ossl_cc_extra}")
++set(_ossl_cc "${_ossl_clang} -arch ${_ossl_arch} ${_ossl_cc_extra}")
+ 
+-set(_ossl_env "CROSS_TOP=${_ossl_cross_top}" "CROSS_SDK=${_ossl_cross_sdk}" "CC=${_ossl_cc}")
++set(_ossl_env --unset=SDKROOT --unset=IPHONEOS_DEPLOYMENT_TARGET "CROSS_TOP=${_ossl_cross_top}"
++              "CROSS_SDK=${_ossl_cross_sdk}" "CC=${_ossl_cc}"
++)
+ 
+ if(BUILD_SHARED_LIBS)
+   set(ARGS shared)
+@@ -45,6 +63,6 @@ ExternalProject_Add(
+   URL_HASH ${OPENSSL_HASH}
+   CONFIGURE_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} perl <SOURCE_DIR>/Configure ${_ossl_config_args} ${ARGS}
+                     no-tests no-apps no-docs --prefix=${DEPS_INSTALL_DIR} --libdir=${CMAKE_INSTALL_LIBDIR}
+-  BUILD_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make -j build_sw
++  BUILD_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make -j${_ossl_jobs} build_sw
+   INSTALL_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make install_sw
+ )

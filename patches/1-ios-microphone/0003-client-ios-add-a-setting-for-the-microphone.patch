@@ -1,0 +1,110 @@
+From be0e57f76543a7bd716c20b0d83e5445e380b37e Mon Sep 17 00:00:00 2001
+From: Tim-Zhang591741 <162634712+Tim-Zhang591741@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 16:09:06 +0800
+Subject: [PATCH 3/3] [client,ios] add a setting for the microphone
+
+The microphone could not be redirected because there was no way to
+enable it. Add a switch to the advanced settings of a bookmark, off by
+default.
+---
+ .../AdvancedBookmarkEditorController.m        | 21 ++++++++++++++++++-
+ client/iOS/Defaults.plist                     |  2 ++
+ client/iOS/Models/RDPSession.m                |  4 ++++
+ .../Resources/en.lproj/Localizable.strings    |  3 +++
+ 4 files changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/client/iOS/Controllers/AdvancedBookmarkEditorController.m b/client/iOS/Controllers/AdvancedBookmarkEditorController.m
+index a13e803..51c2289 100644
+--- a/client/iOS/Controllers/AdvancedBookmarkEditorController.m
++++ b/client/iOS/Controllers/AdvancedBookmarkEditorController.m
+@@ -71,7 +71,7 @@
+ 	switch (section)
+ 	{
+ 		case SECTION_ADVANCED_SETTINGS: // advanced settings
+-			return 10;
++			return 11;
+ 		default:
+ 			break;
+ 	}
+@@ -131,6 +131,9 @@
+ 				case 9: // sound
+ 					cellType = TableCellIdentifierSelection;
+ 					break;
++				case 10: // microphone
++					cellType = TableCellIdentifierYesNo;
++					break;
+ 				default:
+ 					break;
+ 			}
+@@ -281,6 +284,18 @@
+ 			[selCell setValue:AudioPlaybackDescription([_params intForKey:@"audio_mode"])];
+ 			break;
+ 		}
++		case 10:
++		{
++			EditFlagTableViewCell *flagCell = (EditFlagTableViewCell *)cell;
++			[flagCell setTitle:NSLocalizedString(@"Microphone",
++			                                     @"'Microphone': Bookmark microphone settings")];
++			[[flagCell toggle] setTag:GET_TAG_FROM_PATH(indexPath)];
++			[[flagCell toggle] setOn:[_params boolForKey:@"microphone"]];
++			[[flagCell toggle] addTarget:self
++			                      action:@selector(toggleSettingValue:)
++			            forControlEvents:UIControlEventValueChanged];
++			break;
++		}
+ 		default:
+ 			NSLog(@"Invalid row index in settings table!");
+ 			break;
+@@ -409,6 +424,10 @@
+ 			[_params setBool:[valueSwitch isOn] forKey:@"console"];
+ 			break;
+ 
++		case GET_TAG(SECTION_ADVANCED_SETTINGS, 10):
++			[_params setBool:[valueSwitch isOn] forKey:@"microphone"];
++			break;
++
+ 		default:
+ 			break;
+ 	}
+diff --git a/client/iOS/Defaults.plist b/client/iOS/Defaults.plist
+index 2c561f5..8ebad34 100644
+--- a/client/iOS/Defaults.plist
++++ b/client/iOS/Defaults.plist
+@@ -75,6 +75,8 @@
+ 		<false/>
+ 		<key>audio_mode</key>
+ 		<integer>0</integer>
++		<key>microphone</key>
++		<false/>
+ 		<key>enable_tsg_settings</key>
+ 		<false/>
+ 		<key>tsg_hostname</key>
+diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
+index a878bf7..5ceb8f4 100644
+--- a/client/iOS/Models/RDPSession.m
++++ b/client/iOS/Models/RDPSession.m
+@@ -253,6 +253,10 @@ static void freeArguments(int argc, char **argv)
+ 		if (!addArgument(&argc, &argv, "/sound"))
+ 			goto out_free;
+ 
++	if ([_params boolForKey:@"microphone"])
++		if (!addArgument(&argc, &argv, "/microphone"))
++			goto out_free;
++
+ 	// ts gateway settings
+ 	if ([_params boolForKey:@"enable_tsg_settings"])
+ 	{
+diff --git a/client/iOS/Resources/en.lproj/Localizable.strings b/client/iOS/Resources/en.lproj/Localizable.strings
+index 0122adc..c2c57de 100644
+--- a/client/iOS/Resources/en.lproj/Localizable.strings
++++ b/client/iOS/Resources/en.lproj/Localizable.strings
+@@ -164,6 +164,9 @@
+ /* Menu Animations performance setting */
+ "Menu Animation" = "Menu Animation";
+ 
++/* 'Microphone': Bookmark microphone settings */
++"Microphone" = "Microphone";
++
+ /* 'My Computers': section manual bookmarks header */
+ "My Computers" = "My Computers";
+ 

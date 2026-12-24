@@ -1,51 +1,7 @@
-# iFreeRDP 3.35.0 — iPadOS ARM64 SideStore Build
+# FreeRDP master 四补丁测试
 
-Builds `iFreeRDP` for physical iPadOS/iOS `arm64` devices from official [FreeRDP 3.35.0](https://github.com/FreeRDP/FreeRDP/tree/3.35.0) (`61927fa6a2a2176434cf9135bb70a0081da05e48`) following `docs/README.ios` on GitHub Actions (`macOS + Xcode`).
+只用于编译和真机测试准备提交给 FreeRDP 的四个补丁，不合并到 main。
 
-## V2 display recovery and input latency
-
-The iPad client requests output suppression while backgrounded. On activation it resumes server output and redraws the whole local desktop even when its dimensions have not changed. If the H.264 decoder reports two failures before the first resumed picture, the client can make one automatic reconnect attempt. The desktop may require unlocking. This fallback does not run just because a desktop is idle.
-
-Display updates share one pending damage rectangle and one GPU reader per texture. Temporarily unavailable drawables keep the last dirty area scheduled. The input queue batches fixed-size records, coalesces only consecutive motion and preserves button, key and touch boundaries. Trackpad scrolling follows the fingers by the pixel in both directions, with inertia. A mouse wheel still scrolls in steps.
-
-Stats adds base RTT, pending input bytes, merged moves, video recovery attempts, Metal presentations per second, last submit-to-present time, merged redraws and drawable retries. Presentation time excludes network and decode latency.
-
-### Device checks
-
-- Switch away from an idle desktop for 5 seconds. Return, move the pointer, and type.
-- Repeat while scrolling, then after 60 seconds in the background. Check the desktop updates and the native resolution is restored after rotation.
-- Check one-finger scrolling, two-finger gestures, three-finger toolbar, keyboard, clipboard, wheel direction and embedded cursor.
-- Check the Stats overlay for RDPEI, the active AVC, HEVC or AV1 codec and fresh Metal presentations during motion.
-
-## GNOME embedded cursor and native touch
-
-This build expects the remote desktop to render the cursor in its video. The local pointer overlay is removed, so a server without an embedded cursor may show no arrow. Trackpad and mouse input remain enabled.
-
-When the RDPEI channel opens, direct finger contacts go to the remote OS. Try one-finger scrolling and two-finger pinch in a touch-aware application. Three-finger tap is reserved for the toolbar. Stats shows `RDPEI` for an open channel or `Mouse` for the original gesture fallback. This indicator does not confirm that an application recognizes a particular gesture.
-
-To roll back, install an older build over the current one: V5.2 is commit `34cc00f`, V4 is `d07ae90`, V2 is commit `2e8e9de`, the first native-touch build is `771d57a`.
-
-## Key Features & Customizations
-
-1. **Hardware H.264 & RDPGFX (`AVC444` + `AVC420`)**:
-   - Enables direct Apple `VideoToolbox.framework` hardware H.264 decoding (`WITH_APPLE_VIDEOTOOLBOX=ON`) plus `FFmpeg 8.1` H.264 + `h264_videotoolbox` (`WITH_FFMPEG=ON`, `WITH_VIDEO_FFMPEG=ON`, `WITH_FFMPEG_HWACCEL=ON`, `WITH_SWSCALE=ON`).
-   - Fixes FreeRDP 3.x `/gfx` CLI option generation in `RDPSession.m` so enabling `H264` negotiates **both `AVC444` (`v1` & `v2`) and `AVC420` (`AVC-mixed` + `Progressive` fallback)** simultaneously — required for seamless negotiation with Fedora `gnome-remote-desktop` (NVENC / VAAPI / software H.264).
-   - Offers H.265 (`HEVC` 4:2:0) on top of these when the iPad decodes it in hardware. Servers that do not know it keep using H.264. If HEVC pictures fail to decode three times in a row, the app reconnects once with H.264 only.
-   - Offers AV1 on iPads with an AV1 hardware decoder. It falls back to HEVC, then H.264, in the same way.
-   - Restores the colour of each pixel from the brightness around it, so the edges of coloured text stay sharp with 4:2:0 video.
-   - Draws decoded `AVC420` and `HEVC420` pictures straight from the decoder's memory with Metal. Other codecs, and devices where this is not available, go through the CPU framebuffer. So do pictures the server has decoded to a separate surface and then copied to the visible one, as `gnome-remote-desktop` does by default when NVENC pads the picture.
-2. **Native iPad Pro `2752×2064` Retina Resolution & 120Hz ProMotion**:
-   - Preserves the stock `iFreeRDP` UI, trackpad/mouse, hardware/on-screen keyboard, and bidirectional clipboard (`CLIPRDR`, including Split View / Stage Manager pasteboard observer).
-   - Supports full `2752×2064` native Retina resolution both automatically (`Automatic` + dynamic `/disp` resize on rotation) and via explicit `2752x2064` / `2732x2048` / `2420x1668` / `2388x1668` presets.
-   - Enables `60–120Hz` ProMotion `CADisplayLink` frame delivery.
-   - **Instant Scrolling (Beta)**, off by default in the advanced bookmark settings, moves scrolled content before the picture from the server arrives and corrects it afterwards. It needs a server that reports how far the content moved.
-   - **Microphone**, off by default in the same place, lets the remote desktop record from the iPad.
-3. **First-Test Live Diagnostics HUD**:
-   - Tap the **speedometer (`Stats`)** icon in the top session toolbar (toggle toolbar via 3-finger tap) to display a non-interactive pass-through HUD showing:
-     - Active resolution & color depth (`2752x2064 (32bpp)`)
-     - Confirmed RDPGFX version (`GFX 107` / `104` / `81`), active codec (`HEVC420` / `AVC444v2` / `AVC444` / `AVC420` / `Progressive`), and active hardware decoder backend (`[VideoToolbox]` / `[libavcodec]`)
-     - Real-time RX/TX bitrate (`Mbps` / `kbps`), cumulative RX traffic (`MB`), and RTT (`ms`)
-     - Decoded FPS, average/peak decode latency (`ms`), unacknowledged frame queue (`unack`), and per-codec frame counts (`265`, `444`, `420`, `prog`).
-     - `direct`: pictures drawn without a copy through the CPU framebuffer.
-4. **SideStore Sideload Ready**:
-   - All dynamic libraries are packaged as flat iOS `.framework` bundles under `Payload/iFreeRDP.app/Frameworks/` (no symlinks or `Versions/` directories), verified for pure `arm64` `IOS` platform, and ad-hoc signed ready for SideStore signing.
+- `patches/1-*` 到 `4-*`：各个补丁；`all-four.diff`：合并版；`build-fixes.diff`：只为在构建机上编译，不提交给 FreeRDP。
+- `ifreerdp-3.35.0-ipados-h264-2752x2064.patch`：从 3.35.0 到上述 master 加合并版和构建修正的全部差异，构建流程读取它。
+- 应用名为 “iFreeRDP Test”，与正式应用并存。

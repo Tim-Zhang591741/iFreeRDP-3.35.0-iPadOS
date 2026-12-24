@@ -1,0 +1,29 @@
+From 5d3dacfb6d7d97df23d159ea370351c998f551ea Mon Sep 17 00:00:00 2001
+From: Tim-Zhang591741 <162634712+Tim-Zhang591741@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 16:09:06 +0800
+Subject: [PATCH] [channels,rdpgfx] keep the common flags in the AV1 capability
+ set
+
+Without support for AV1 4:4:4 the flags that all capability sets share
+were left out of RDPGFX_CAPVERSION_FRDP_1. A server that confirms it did
+not know that the client wants a small cache or that AVC is disabled.
+---
+ channels/rdpgfx/client/rdpgfx_main.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/channels/rdpgfx/client/rdpgfx_main.c b/channels/rdpgfx/client/rdpgfx_main.c
+index 781b364..0c0f391 100644
+--- a/channels/rdpgfx/client/rdpgfx_main.c
++++ b/channels/rdpgfx/client/rdpgfx_main.c
+@@ -736,9 +736,10 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
+ 				return FALSE;
+ 			capsSet->version = RDPGFX_CAPVERSION_FRDP_1;
+ 			capsSet->length = 0x4;
++			capsSet->flags = caps10Flags;
+ 
+ 			if (freerdp_codec_supported(context, FREERDP_CODEC_AV1_I444, FALSE))
+-				capsSet->flags = caps10Flags | RDPGFX_CAPS_FLAG_AV1_I444_SUPPORTED;
++				capsSet->flags |= RDPGFX_CAPS_FLAG_AV1_I444_SUPPORTED;
+ 			else
+ 				capsSet->flags |= RDPGFX_CAPS_FLAG_AV1_I444_DISABLED;
+ 
