@@ -12,7 +12,7 @@ index 4b4b7ec..8cc752a 100644
  endif()
  
 diff --git a/channels/audin/client/audin_main.c b/channels/audin/client/audin_main.c
-index c9b7af5..e6fdb00 100644
+index c9b7af5..fcd440d 100644
 --- a/channels/audin/client/audin_main.c
 +++ b/channels/audin/client/audin_main.c
 @@ -88,6 +88,7 @@ typedef struct
@@ -42,7 +42,28 @@ index c9b7af5..e6fdb00 100644
  	format = *audin->format;
  	const BOOL supported =
  	    IFCALLRESULT(FALSE, audin->device->FormatSupported, audin->device, &format);
-@@ -607,6 +611,8 @@ static UINT audin_process_open(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLBACK* call
+@@ -538,7 +542,10 @@ static BOOL audin_open_device(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLBACK* callb
+ 		return FALSE;
+ 	}
+ 
+-	if (!freerdp_dsp_context_reset(audin->dsp_context, audin->format, audin->FramesPerPacket))
++	/* The data of the device is sent as it is, if it supports the format. That must also work in
++	 * builds without an encoder for it, for example PCM with a FFmpeg reduced to video codecs. */
++	if (!supported &&
++	    !freerdp_dsp_context_reset(audin->dsp_context, audin->format, audin->FramesPerPacket))
+ 		return FALSE;
+ 
+ 	IFCALLRET(audin->device->Open, error, audin->device, audin_receive_wave_data, callback);
+@@ -596,6 +603,8 @@ static UINT audin_process_open(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLBACK* call
+ 	if (!audin_open_device(audin, callback))
+ 	{
+ 		audin->format = nullptr;
++		/* Do not leave the server waiting */
++		(void)audin_send_open_reply_pdu(audin, callback, (UINT32)E_FAIL);
+ 		return ERROR_INTERNAL_ERROR;
+ 	}
+ 
+@@ -607,6 +616,8 @@ static UINT audin_process_open(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLBACK* call
  
  	if ((error = audin_send_open_reply_pdu(audin, callback, 0)))
  		WLog_Print(audin->log, WLOG_ERROR, "audin_send_open_reply_pdu failed!");
@@ -51,7 +72,7 @@ index c9b7af5..e6fdb00 100644
  
  	return error;
  }
-@@ -683,6 +689,8 @@ static UINT audin_process_format_change(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLB
+@@ -683,6 +694,8 @@ static UINT audin_process_format_change(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLB
  
  	if ((error = audin_send_format_change_pdu(audin, callback, NewFormat)))
  		WLog_ERR(TAG, "audin_send_format_change_pdu failed!");
@@ -87,9 +108,18 @@ index 5122875..bc7d8c8 100644
  include_directories(..)
  include_directories(SYSTEM ${MAC_INCLUDE_DIRS})
 diff --git a/channels/audin/client/ios/audin_ios.m b/channels/audin/client/ios/audin_ios.m
-index 57ac103..2cfe1f8 100644
+index 57ac103..2dd25ad 100644
 --- a/channels/audin/client/ios/audin_ios.m
 +++ b/channels/audin/client/ios/audin_ios.m
+@@ -87,7 +87,7 @@ static AudioFormatFlags audin_ios_get_flags_for_format(const AUDIO_FORMAT *forma
+ 	switch (format->wFormatTag)
+ 	{
+ 		case WAVE_FORMAT_PCM:
+-			return kAudioFormatFlagIsSignedInteger;
++			return kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
+ 
+ 		default:
+ 			return 0;
 @@ -173,6 +173,58 @@ static void ios_audio_queue_input_cb(void *aqData, AudioQueueRef inAQ, AudioQueu
  	}
  }
