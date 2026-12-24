@@ -11,9 +11,14 @@ git apply -R "${PATCHES}/all-four.diff"
 git add -A
 git -c user.name=ci -c user.email=ci@localhost commit -q -m base
 git apply "${PATCHES}/all-four.diff"
-command -v git-clang-format >/dev/null || brew install clang-format >/dev/null 2>&1 || true
-clang-format --version || true
-git clang-format --diff || true
+# Homebrew would build LLVM from source on Intel, only accept a prebuilt package
+tools="$(mktemp -d)"
+if python3 -m venv "${tools}" && "${tools}/bin/pip" install -q --only-binary :all: clang-format; then
+  "${tools}/bin/clang-format" --version
+  PATH="${tools}/bin:${PATH}" git clang-format --diff || true
+else
+  echo "[SKIP] clang-format is not available"
+fi
 git apply -R "${PATCHES}/all-four.diff"
 
 for name in 1-ios-microphone 2-ios-drawable-size 3-ios-trackpad-scroll; do

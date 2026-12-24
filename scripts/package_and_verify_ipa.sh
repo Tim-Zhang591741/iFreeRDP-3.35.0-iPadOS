@@ -238,5 +238,18 @@ IPA_SHA256="$(shasum -a 256 "${IPA_PATH}" | awk '{print $1}')"
 
 echo "=== IPA packaging and verification succeeded! ==="
 
-# 8. The patches one by one. Only reported, the app is usable without this.
-"$(dirname "$0")/check_patches.sh" "${FREERDP_SRC}" "$(cd "$(dirname "$0")/../patches" && pwd)" 2>&1 | tee -a "${REPORT}" || true
+# 8. The patches one by one. Only reported and limited in time, the app is usable without this.
+CHECK_LOG="${WORK_DIR}/patches.log"
+CHECK_LIMIT="${CHECK_LIMIT:-900}"
+set -m
+"$(dirname "$0")/check_patches.sh" "${FREERDP_SRC}" "$(cd "$(dirname "$0")/../patches" && pwd)" > "${CHECK_LOG}" 2>&1 < /dev/null &
+CHECK_PID=$!
+set +m
+CHECK_END=$((SECONDS + CHECK_LIMIT))
+while kill -0 "${CHECK_PID}" 2>/dev/null && ((SECONDS < CHECK_END)); do sleep 2; done
+if kill -0 "${CHECK_PID}" 2>/dev/null; then
+  kill -KILL -- "-${CHECK_PID}" 2>/dev/null || true
+  echo "[STOPPED] Checking the patches took longer than ${CHECK_LIMIT} s" >> "${CHECK_LOG}"
+fi
+wait "${CHECK_PID}" 2>/dev/null || echo "[INCOMPLETE] Not all patches were checked" >> "${CHECK_LOG}"
+tee -a "${REPORT}" < "${CHECK_LOG}"
