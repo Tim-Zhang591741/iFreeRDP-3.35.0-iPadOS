@@ -1,3 +1,229 @@
+diff --git a/channels/audin/client/CMakeLists.txt b/channels/audin/client/CMakeLists.txt
+index 4b4b7ec..8cc752a 100644
+--- a/channels/audin/client/CMakeLists.txt
++++ b/channels/audin/client/CMakeLists.txt
+@@ -57,7 +57,7 @@ if(WITH_SNDIO)
+   add_channel_client_subsystem(${MODULE_PREFIX} ${CHANNEL_NAME} "sndio" "")
+ endif()
+ 
+-if(WITH_IOSAUDIO)
++if(IOS)
+   add_channel_client_subsystem(${MODULE_PREFIX} ${CHANNEL_NAME} "ios" "")
+ endif()
+ 
+diff --git a/channels/audin/client/audin_main.c b/channels/audin/client/audin_main.c
+index c9b7af5..e6fdb00 100644
+--- a/channels/audin/client/audin_main.c
++++ b/channels/audin/client/audin_main.c
+@@ -88,6 +88,7 @@ typedef struct
+ 
+ 	rdpContext* rdpcontext;
+ 	BOOL attached;
++	BOOL replied; /* the server knows that the device is open */
+ 	wStream* data;
+ 	AUDIO_FORMAT* format;
+ 	UINT32 FramesPerPacket;
+@@ -440,7 +441,9 @@ static UINT audin_receive_wave_data(const AUDIO_FORMAT* format, const BYTE* data
+ 	if (!audin)
+ 		return CHANNEL_RC_BAD_CHANNEL_HANDLE;
+ 
+-	if (!audin->attached)
++	/* The device can deliver data before the replies to the server are sent. The server does not
++	 * expect it there, gnome-remote-desktop closes the channel. */
++	if (!audin->attached || !audin->replied)
+ 		return CHANNEL_RC_OK;
+ 
+ 	const BOOL compatible = audio_format_compatible(format, audin->format);
+@@ -478,6 +481,7 @@ static BOOL audin_open_device(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLBACK* callb
+ 	if (!audin || !audin->device)
+ 		return FALSE;
+ 
++	audin->replied = FALSE;
+ 	format = *audin->format;
+ 	const BOOL supported =
+ 	    IFCALLRESULT(FALSE, audin->device->FormatSupported, audin->device, &format);
+@@ -607,6 +611,8 @@ static UINT audin_process_open(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLBACK* call
+ 
+ 	if ((error = audin_send_open_reply_pdu(audin, callback, 0)))
+ 		WLog_Print(audin->log, WLOG_ERROR, "audin_send_open_reply_pdu failed!");
++	else
++		audin->replied = TRUE;
+ 
+ 	return error;
+ }
+@@ -683,6 +689,8 @@ static UINT audin_process_format_change(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLB
+ 
+ 	if ((error = audin_send_format_change_pdu(audin, callback, NewFormat)))
+ 		WLog_ERR(TAG, "audin_send_format_change_pdu failed!");
++	else
++		audin->replied = TRUE;
+ 
+ 	return error;
+ }
+diff --git a/channels/audin/client/ios/CMakeLists.txt b/channels/audin/client/ios/CMakeLists.txt
+index 5122875..bc7d8c8 100644
+--- a/channels/audin/client/ios/CMakeLists.txt
++++ b/channels/audin/client/ios/CMakeLists.txt
+@@ -20,10 +20,20 @@ define_channel_client_subsystem("audin" "ios" "")
+ find_library(CORE_AUDIO CoreAudio)
+ find_library(AVFOUNDATION AVFoundation)
+ find_library(AUDIO_TOOL AudioToolbox)
++find_library(FOUNDATION Foundation)
++find_library(CORE_FOUNDATION CoreFoundation)
+ 
+ set(${MODULE_PREFIX}_SRCS audin_ios.m)
+ 
+-set(${MODULE_PREFIX}_LIBS winpr freerdp ${AVFOUNDATION} ${CORE_AUDIO} ${AUDIO_TOOL})
++set(${MODULE_PREFIX}_LIBS
++    winpr
++    freerdp
++    ${AVFOUNDATION}
++    ${CORE_AUDIO}
++    ${AUDIO_TOOL}
++    ${FOUNDATION}
++    ${CORE_FOUNDATION}
++)
+ 
+ include_directories(..)
+ include_directories(SYSTEM ${MAC_INCLUDE_DIRS})
+diff --git a/channels/audin/client/ios/audin_ios.m b/channels/audin/client/ios/audin_ios.m
+index 57ac103..2cfe1f8 100644
+--- a/channels/audin/client/ios/audin_ios.m
++++ b/channels/audin/client/ios/audin_ios.m
+@@ -173,6 +173,58 @@ static void ios_audio_queue_input_cb(void *aqData, AudioQueueRef inAQ, AudioQueu
+ 	}
+ }
+ 
++/* The default category of an app does not allow recording. Keep the sound of other apps. */
++static BOOL audin_ios_activate_session(void)
++{
++	@autoreleasepool
++	{
++		NSError *error = nil;
++		AVAudioSession *session = [AVAudioSession sharedInstance];
++
++		if (![session setCategory:AVAudioSessionCategoryPlayAndRecord
++		              withOptions:AVAudioSessionCategoryOptionMixWithOthers
++		                    error:&error] ||
++		    ![session setActive:YES error:&error])
++		{
++			WLog_ERR(TAG, "Failed to activate the audio session: %s",
++			         [[error localizedDescription] UTF8String]);
++			return FALSE;
++		}
++
++		return TRUE;
++	}
++}
++
++static void audin_ios_deactivate_session(void)
++{
++	@autoreleasepool
++	{
++		(void)[[AVAudioSession sharedInstance]
++		      setActive:NO
++		    withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
++		          error:nil];
++	}
++}
++
++/* Ask before the first recording, which would be silent until the user answers. */
++static void audin_ios_request_access(void)
++{
++	@autoreleasepool
++	{
++		const AVAuthorizationStatus status =
++		    [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
++
++		if (status == AVAuthorizationStatusNotDetermined)
++			[AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
++			                         completionHandler:^(BOOL granted) {
++				                         if (!granted)
++					                         WLog_WARN(TAG, "Microphone access denied by user");
++			                         }];
++		else if (status != AVAuthorizationStatusAuthorized)
++			WLog_WARN(TAG, "Microphone access denied by policy");
++	}
++}
++
+ static UINT audin_ios_close(IAudinDevice *device)
+ {
+ 	UINT errCode = CHANNEL_RC_OK;
+@@ -212,6 +264,7 @@ static UINT audin_ios_close(IAudinDevice *device)
+ 		}
+ 
+ 		ios->audioQueue = nullptr;
++		audin_ios_deactivate_session();
+ 	}
+ 
+ 	ios->receive = nullptr;
+@@ -228,6 +281,10 @@ static UINT audin_ios_open(IAudinDevice *device, AudinReceive receive, void *use
+ 
+ 	ios->receive = receive;
+ 	ios->user_data = user_data;
++
++	if (!audin_ios_activate_session())
++		goto err_out;
++
+ 	devStat = AudioQueueNewInput(&(ios->audioFormat), ios_audio_queue_input_cb, ios, nullptr,
+ 	                             kCFRunLoopCommonModes, 0, &(ios->audioQueue));
+ 
+@@ -331,6 +388,7 @@ FREERDP_ENTRY_POINT(UINT VCAPITYPE ios_freerdp_audin_client_subsystem_entry(
+ 		goto error_out;
+ 	}
+ 
++	audin_ios_request_access();
+ 	return CHANNEL_RC_OK;
+ error_out:
+ 	free(ios);
+diff --git a/channels/rdpgfx/client/rdpgfx_main.c b/channels/rdpgfx/client/rdpgfx_main.c
+index ed1cc51..38ac1bd 100644
+--- a/channels/rdpgfx/client/rdpgfx_main.c
++++ b/channels/rdpgfx/client/rdpgfx_main.c
+@@ -737,12 +737,19 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
+ 				return FALSE;
+ 			capsSet->version = RDPGFX_CAPVERSION_FRDP_1;
+ 			capsSet->length = 0x4;
++			capsSet->flags = caps10Flags;
+ 
+ 			if (freerdp_codec_supported(context, FREERDP_CODEC_AV1_I444, FALSE))
+-				capsSet->flags = caps10Flags | RDPGFX_CAPS_FLAG_AV1_I444_SUPPORTED;
++				capsSet->flags |= RDPGFX_CAPS_FLAG_AV1_I444_SUPPORTED;
+ 			else
+ 				capsSet->flags |= RDPGFX_CAPS_FLAG_AV1_I444_DISABLED;
+ 
++#if defined(WITH_GFX_AZURE)
++			/* for a server that changes to HEVC when it can't encode AV1 */
++			if (hevc)
++				capsSet->flags |= RDPGFX_CAPS_FLAG_HEVC_ENABLE;
++#endif
++
+ 			const UINT32 profile =
+ 			    freerdp_settings_get_uint32(settings, FreeRDP_GfxCodecAV1Profile);
+ 			if (profile == 0)
+@@ -931,7 +938,12 @@ static UINT rdpgfx_recv_caps_confirm_pdu(GENERIC_CHANNEL_CALLBACK* callback, wSt
+ 
+ #if defined(WITH_GFX_AV1)
+ 	if (capsSet.version == RDPGFX_CAPVERSION_FRDP_1)
++	{
+ 		gfx->allowedCodecs[RDPGFX_CODECID_AV1] = TRUE;
++		/* what the server may change to, its version number is below all others */
++		if ((capsSet.flags & RDPGFX_CAPS_FLAG_AVC_DISABLED) == 0)
++			gfx->allowedCodecs[RDPGFX_CODECID_AVC420] = TRUE;
++	}
+ #endif
+ #if defined(WITH_GFX_AV2)
+ 	if (capsSet.version == RDPGFX_CAPVERSION_FRDP_2)
+@@ -942,7 +954,8 @@ static UINT rdpgfx_recv_caps_confirm_pdu(GENERIC_CHANNEL_CALLBACK* callback, wSt
+ 	gfx->allowedCodecs[RDPGFX_CODECID_HEVC420] = FALSE;
+ 	gfx->allowedCodecs[RDPGFX_CODECID_HEVC444] = FALSE;
+ 
+-	if (capsSet.version >= RDPGFX_CAPVERSION_112)
++	if ((capsSet.version >= RDPGFX_CAPVERSION_112) ||
++	    (capsSet.version == RDPGFX_CAPVERSION_FRDP_1))
+ 	{
+ 		if ((capsSet.flags & RDPGFX_CAPS_FLAG_HEVC_ENABLE) != 0)
+ 		{
 diff --git a/client/iOS/CMakeLists.txt b/client/iOS/CMakeLists.txt
 index 0e90f9d..f3351ee 100644
 --- a/client/iOS/CMakeLists.txt
@@ -22,12 +248,69 @@ index 0e90f9d..f3351ee 100644
      ${METAL_FRAMEWORK}
      ${QUARTZCORE_FRAMEWORK}
      ${SECURITY_FRAMEWORK}
+diff --git a/client/iOS/Controllers/AdvancedBookmarkEditorController.m b/client/iOS/Controllers/AdvancedBookmarkEditorController.m
+index 1df4fea..75ebb8d 100644
+--- a/client/iOS/Controllers/AdvancedBookmarkEditorController.m
++++ b/client/iOS/Controllers/AdvancedBookmarkEditorController.m
+@@ -71,7 +71,7 @@
+ 	switch (section)
+ 	{
+ 		case SECTION_ADVANCED_SETTINGS: // advanced settings
+-			return 9;
++			return 10;
+ 		default:
+ 			break;
+ 	}
+@@ -126,6 +126,7 @@
+ 					cellType = TableCellIdentifierText;
+ 					break;
+ 				case 8: // console mode
++				case 9: // microphone
+ 					cellType = TableCellIdentifierYesNo;
+ 					break;
+ 				default:
+@@ -271,6 +272,18 @@
+ 			            forControlEvents:UIControlEventValueChanged];
+ 			break;
+ 		}
++		case 9:
++		{
++			EditFlagTableViewCell *flagCell = (EditFlagTableViewCell *)cell;
++			[flagCell setTitle:NSLocalizedString(@"Microphone",
++			                                     @"'Microphone': Bookmark microphone settings")];
++			[[flagCell toggle] setTag:GET_TAG_FROM_PATH(indexPath)];
++			[[flagCell toggle] setOn:[_params boolForKey:@"microphone"]];
++			[[flagCell toggle] addTarget:self
++			                      action:@selector(toggleSettingValue:)
++			            forControlEvents:UIControlEventValueChanged];
++			break;
++		}
+ 		default:
+ 			NSLog(@"Invalid row index in settings table!");
+ 			break;
+@@ -391,6 +404,10 @@
+ 			[_params setBool:[valueSwitch isOn] forKey:@"console"];
+ 			break;
+ 
++		case GET_TAG(SECTION_ADVANCED_SETTINGS, 9):
++			[_params setBool:[valueSwitch isOn] forKey:@"microphone"];
++			break;
++
+ 		default:
+ 			break;
+ 	}
 diff --git a/client/iOS/Controllers/RDPSessionViewController.h b/client/iOS/Controllers/RDPSessionViewController.h
-index dd9cff2..8e1c894 100644
+index dd9cff2..e31c735 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.h
 +++ b/client/iOS/Controllers/RDPSessionViewController.h
-@@ -81,6 +81,19 @@
+@@ -79,8 +79,25 @@
+ 	// last local clipboard change already sent to the server
+ 	NSInteger _pasteboard_change_count;
  
++	// text of the server that is not on the local clipboard yet
++	NSString *_remote_clipboard_text;
++	BOOL _storing_remote_clipboard;
++
  	// keeps the session running for a moment when app switched background
  	UIBackgroundTaskIdentifier _background_task;
 +	BOOL _displaySuspended;
@@ -47,16 +330,17 @@ index dd9cff2..8e1c894 100644
  
  - (id)initWithNibName:(NSString *)nibNameOrNil
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index e16ddee..15e5464 100644
+index e16ddee..a499af0 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
-@@ -53,6 +53,35 @@
+@@ -53,6 +53,36 @@
  - (CGFloat)advancedKeyboardHeight;
  - (void)resetTextInput;
  - (void)commitTextInput;
 +- (void)toggleStatsHud:(id)sender;
 +- (void)updateStatsHud:(NSTimer *)timer;
 +- (void)stopStatsHudTimer;
++- (void)storeRemoteClipboard;
 +- (void)layoutStatsHud;
 +@end
 +
@@ -86,7 +370,7 @@ index e16ddee..15e5464 100644
  @end
  
  // dummy text field
-@@ -100,6 +129,15 @@
+@@ -100,6 +130,15 @@
  		_long_press_active = NO;
  		_mouse_drag_active = NO;
  		_pointer_is_indirect = NO;
@@ -102,7 +386,7 @@ index e16ddee..15e5464 100644
  	}
  
  	return self;
-@@ -127,6 +165,38 @@
+@@ -127,6 +166,38 @@
  		[_session_toolbar setCompactScrollEdgeAppearance:appearance];
  	}
  
@@ -128,7 +412,7 @@ index e16ddee..15e5464 100644
 +	// pass-through HUD overlay (hidden by default so original UI is untouched)
 +	_stats_hud_label = [[RDPStatsHudLabel alloc] initWithFrame:CGRectZero];
 +	[_stats_hud_label setUserInteractionEnabled:NO];
-+	[_stats_hud_label setNumberOfLines:5];
++	[_stats_hud_label setNumberOfLines:6];
 +	[_stats_hud_label setFont:[UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightMedium]];
 +	[_stats_hud_label setTextColor:[UIColor whiteColor]];
 +	[_stats_hud_label setBackgroundColor:[UIColor colorWithWhite:0.08 alpha:0.78]];
@@ -141,7 +425,7 @@ index e16ddee..15e5464 100644
  	// init keyboard toolbar
  	_keyboard_toolbar = [[RDPKeyboardToolbarView alloc] initWithTarget:self];
  	[_dummy_textfield setInputAccessoryView:_keyboard_toolbar];
-@@ -148,6 +218,15 @@
+@@ -148,6 +219,15 @@
  
  	// init gesture recognizers
  	[self initGestureRecognizers];
@@ -157,7 +441,7 @@ index e16ddee..15e5464 100644
  
  	// hide session toolbar
  	[_session_toolbar
-@@ -189,6 +268,8 @@
+@@ -189,6 +269,8 @@
  	}
  	else
  		[self centerSessionViewInViewport];
@@ -166,7 +450,7 @@ index e16ddee..15e5464 100644
  }
  
  - (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)interfaceOrientation
-@@ -288,6 +369,7 @@
+@@ -288,6 +370,7 @@
  - (void)viewWillDisappear:(BOOL)animated
  {
  	[super viewWillDisappear:animated];
@@ -174,7 +458,7 @@ index e16ddee..15e5464 100644
  	if (_mouse_drag_active)
  		[self sendMouseButtonEvent:GetLeftMouseButtonClickEvent(NO)];
  	_mouse_drag_active = NO;
-@@ -306,6 +388,7 @@
+@@ -306,6 +389,7 @@
  
  	// hide toolbar and keyboard
  	[self showSessionToolbar:NO];
@@ -182,7 +466,7 @@ index e16ddee..15e5464 100644
  	[_dummy_textfield resignFirstResponder];
  }
  
-@@ -313,10 +396,12 @@
+@@ -313,13 +397,16 @@
  {
  	// remove any observers
  	[[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -195,7 +479,11 @@ index e16ddee..15e5464 100644
  	[_advanced_keyboard_view release];
  	[_keyboard_toolbar release];
  	[_sent_text release];
-@@ -472,6 +557,7 @@
++	[_remote_clipboard_text release];
+ 	[_session release];
+ 	[super dealloc];
+ }
+@@ -472,6 +559,7 @@
  
  - (void)sessionWillReconnect:(RDPSession *)session
  {
@@ -203,7 +491,7 @@ index e16ddee..15e5464 100644
  	(void)session;
  	[self showConnectingViewWithText:NSLocalizedString(
  	                                     @"Reconnecting",
-@@ -481,6 +567,8 @@
+@@ -481,6 +569,8 @@
  - (void)sessionDidReconnect:(RDPSession *)session
  {
  	(void)session;
@@ -212,7 +500,7 @@ index e16ddee..15e5464 100644
  	[self hideConnectingView];
  }
  
-@@ -519,11 +607,19 @@
+@@ -519,11 +609,19 @@
  	                                           object:nil];
  	[self hardwareKeyboardChanged:nil];
  
@@ -233,7 +521,7 @@ index e16ddee..15e5464 100644
  	[self localClipboardChanged:nil];
  
  	// ios can suspends the app soon after it switched to the background and may then take its
-@@ -542,6 +638,7 @@
+@@ -542,6 +640,7 @@
  	// not on every bitmap change: with dynamic resolution that happens whenever the view resizes
  	[_session setToolbarVisible:YES];
  	[self showSessionToolbar:[_session toolbarVisible]];
@@ -241,7 +529,7 @@ index e16ddee..15e5464 100644
  
  	// check if session settings changed ...
  	// The 2nd width check is to ignore changes in resolution settings due to the RDVH display bug
-@@ -567,8 +664,21 @@
+@@ -567,8 +666,21 @@
  	}
  }
  
@@ -263,7 +551,7 @@ index e16ddee..15e5464 100644
  }
  
  - (void)sessionDidDisconnect:(RDPSession *)session
-@@ -576,6 +686,7 @@
+@@ -576,6 +688,7 @@
  	[self hideConnectingView];
  	[self endBackgroundTask];
  	[self cancelRemoteResize];
@@ -271,7 +559,7 @@ index e16ddee..15e5464 100644
  
  	// return to bookmark list
  	[[self navigationController] popViewControllerAnimated:YES];
-@@ -583,6 +694,7 @@
+@@ -583,6 +696,7 @@
  
  - (void)sessionBitmapContextWillChange:(RDPSession *)session
  {
@@ -279,7 +567,7 @@ index e16ddee..15e5464 100644
  	[_session_view prepareForBitmapContextChange];
  
  	// calc new view frame
-@@ -606,7 +718,6 @@
+@@ -606,7 +720,6 @@
  {
  	// associate view with session
  	[_session_view setSession:session];
@@ -287,7 +575,7 @@ index e16ddee..15e5464 100644
  	if (!_has_cursor_view_position)
  		(void)[self currentCursorViewPosition];
  
-@@ -619,10 +730,15 @@
+@@ -619,10 +732,15 @@
  	[_session_view setNeedsDisplayInRemoteRect:rect];
  }
  
@@ -304,27 +592,76 @@ index e16ddee..15e5464 100644
  
  	if (!_has_user_moved_cursor &&
  	    (!_has_cursor_view_position || CGPointEqualToPoint(_cursor_view_position, CGPointZero)))
-@@ -644,19 +760,6 @@
+@@ -644,29 +762,37 @@
  
  	_cursor_view_position = viewPosition;
  	_has_cursor_view_position = YES;
 -	[_session_view setRemoteCursorPosition:viewPosition];
--}
--
--- (void)sessionDidHideRemoteCursor:(RDPSession *)session
--{
--	(void)session;
--	[_session_view hideRemoteCursor];
--}
--
--- (void)sessionDidSetDefaultRemoteCursor:(RDPSession *)session
--{
--	(void)session;
--	[_session_view setDefaultRemoteCursor];
  }
  
- - (void)session:(RDPSession *)session didChangeRemoteClipboardText:(NSString *)text
-@@ -992,6 +1095,15 @@
+-- (void)sessionDidHideRemoteCursor:(RDPSession *)session
++- (void)session:(RDPSession *)session didChangeRemoteClipboardText:(NSString *)text
+ {
+ 	(void)session;
+-	[_session_view hideRemoteCursor];
++	[_remote_clipboard_text release];
++	_remote_clipboard_text = [text copy];
++	[self storeRemoteClipboard];
+ }
+ 
+-- (void)sessionDidSetDefaultRemoteCursor:(RDPSession *)session
++- (void)storeRemoteClipboard
+ {
+-	(void)session;
+-	[_session_view setDefaultRemoteCursor];
+-}
++	if (!_remote_clipboard_text)
++		return;
+ 
+-- (void)session:(RDPSession *)session didChangeRemoteClipboardText:(NSString *)text
+-{
+-	(void)session;
+ 	UIPasteboard *pasteboard = [UIPasteboard generalPasteboard];
+-	[pasteboard setString:text];
++	const NSInteger changeCount = [pasteboard changeCount];
++
++	// the change notification can arrive before setString returns, don't announce the server's
++	// own text back to it
++	_storing_remote_clipboard = YES;
++	[pasteboard setString:_remote_clipboard_text];
++	_storing_remote_clipboard = NO;
++
++	// ios ignores the text while the app is in the background, store it when active again
++	if ([pasteboard changeCount] == changeCount)
++		return;
+ 
+-	// don't announce the server's own text back to it
+ 	_pasteboard_change_count = [pasteboard changeCount];
++	[_remote_clipboard_text release];
++	_remote_clipboard_text = nil;
+ }
+ 
+ - (void)session:(RDPSession *)session requestsClipboardTextWithParams:(NSMutableDictionary *)params
+@@ -981,17 +1107,34 @@
+ 
+ - (void)localClipboardChanged:(NSNotification *)notification
+ {
++	if (_storing_remote_clipboard)
++		return;
++
+ 	// hasStrings does not show the paste permission alert, unlike reading the string
+ 	UIPasteboard *pasteboard = [UIPasteboard generalPasteboard];
+ 	if ([pasteboard changeCount] == _pasteboard_change_count)
++	{
++		[self storeRemoteClipboard];
+ 		return;
++	}
+ 
++	[_remote_clipboard_text release];
++	_remote_clipboard_text = nil;
+ 	_pasteboard_change_count = [pasteboard changeCount];
+ 	[_session sendClipboardHasText:[pasteboard hasStrings]];
+ }
  
  - (void)applicationDidEnterBackground:(NSNotification *)notification
  {
@@ -340,7 +677,7 @@ index e16ddee..15e5464 100644
  	// keeps the connection alive for a short visit to another app
  	// after a longer one the session will reconnect
  	[self endBackgroundTask];
-@@ -1004,6 +1116,24 @@
+@@ -1004,6 +1147,24 @@
  	[self cancelRemoteResize];
  }
  
@@ -365,7 +702,7 @@ index e16ddee..15e5464 100644
  - (void)applicationWillEnterForeground:(NSNotification *)notification
  {
  	[self endBackgroundTask];
-@@ -1150,20 +1280,45 @@
+@@ -1150,20 +1311,45 @@
  
  - (void)handleScroll:(UIPanGestureRecognizer *)gesture
  {
@@ -417,7 +754,7 @@ index e16ddee..15e5464 100644
  }
  
  - (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction
-@@ -1180,6 +1335,10 @@
+@@ -1180,6 +1366,10 @@
  	    [(UIPanGestureRecognizer *)gestureRecognizer allowedScrollTypesMask] != 0)
  		return NO;
  
@@ -428,7 +765,7 @@ index e16ddee..15e5464 100644
  	_pointer_is_indirect = ([touch type] == UITouchTypeIndirectPointer);
  
  	// the long press maps to a right-click / drag for touch input, which a connected
-@@ -1520,6 +1679,7 @@
+@@ -1520,6 +1710,7 @@
  	    initWithTarget:self
  	            action:@selector(handleDoubleLongPress:)] autorelease];
  	[doubleLongPressRecognizer setNumberOfTouchesRequired:2];
@@ -436,7 +773,7 @@ index e16ddee..15e5464 100644
  	[doubleLongPressRecognizer setMinimumPressDuration:0.3];
  
  	// 3 finger, single tap gesture for showing/hiding the toolbar
-@@ -1530,7 +1690,7 @@
+@@ -1530,7 +1721,7 @@
  	[single3FingersTapRecognizer setNumberOfTouchesRequired:3];
  	[singleTapRecognizer requireGestureRecognizerToFail:longPressRecognizer];
  
@@ -445,7 +782,7 @@ index e16ddee..15e5464 100644
  	[[_session_scrollview panGestureRecognizer] setMinimumNumberOfTouches:2];
  
  	// add gestures to scroll view
-@@ -1543,7 +1703,7 @@
+@@ -1543,7 +1734,7 @@
  	[_session_scrollview addGestureRecognizer:doubleLongPressRecognizer];
  	[_session_scrollview addGestureRecognizer:single3FingersTapRecognizer];
  
@@ -454,7 +791,7 @@ index e16ddee..15e5464 100644
  	UIPointerInteraction *pointerInteraction =
  	    [[[UIPointerInteraction alloc] initWithDelegate:self] autorelease];
  	[_session_view addInteraction:pointerInteraction];
-@@ -1627,9 +1787,7 @@
+@@ -1627,9 +1818,7 @@
  		_cursor_view_position = CGPointMake(MAX(viewSize.width - 1.0, 0.0) * 0.5,
  		                                    MAX(viewSize.height - 1.0, 0.0) * 0.5);
  		_has_cursor_view_position = YES;
@@ -464,7 +801,7 @@ index e16ddee..15e5464 100644
  
  	return _cursor_view_position;
  }
-@@ -1648,8 +1806,6 @@
+@@ -1648,8 +1837,6 @@
  	_has_cursor_view_position = YES;
  	_has_user_moved_cursor = YES;
  
@@ -473,7 +810,7 @@ index e16ddee..15e5464 100644
  	[self handleMouseMoveForPosition:position];
  }
  
-@@ -1660,9 +1816,6 @@
+@@ -1660,9 +1847,6 @@
  	_has_cursor_view_position = YES;
  	_has_user_moved_cursor = YES;
  
@@ -483,7 +820,7 @@ index e16ddee..15e5464 100644
  	[self handleMouseMoveForPosition:position];
  }
  
-@@ -1676,7 +1829,7 @@
+@@ -1676,7 +1860,7 @@
  
  - (void)handleMouseMoveForPosition:(CGPoint)position
  {
@@ -492,7 +829,7 @@ index e16ddee..15e5464 100644
  }
  
  - (BOOL)isKeyboardActive
-@@ -1718,4 +1871,82 @@
+@@ -1718,4 +1902,82 @@
  	                                         : (IsPad() ? 320.0 : 290.0);
  }
  
@@ -575,8 +912,21 @@ index e16ddee..15e5464 100644
 +}
 +
  @end
+diff --git a/client/iOS/Defaults.plist b/client/iOS/Defaults.plist
+index 63a1fdd..226f161 100644
+--- a/client/iOS/Defaults.plist
++++ b/client/iOS/Defaults.plist
+@@ -73,6 +73,8 @@
+ 		<string></string>
+ 		<key>console</key>
+ 		<false/>
++		<key>microphone</key>
++		<false/>
+ 		<key>enable_tsg_settings</key>
+ 		<false/>
+ 		<key>tsg_hostname</key>
 diff --git a/client/iOS/FreeRDP/ios_freerdp.h b/client/iOS/FreeRDP/ios_freerdp.h
-index 7b29d58..e573a34 100644
+index 7b29d58..4268802 100644
 --- a/client/iOS/FreeRDP/ios_freerdp.h
 +++ b/client/iOS/FreeRDP/ios_freerdp.h
 @@ -17,6 +17,10 @@
@@ -613,13 +963,13 @@ index 7b29d58..e573a34 100644
 +	UINT32 failedPictures;
 +	UINT32 recoveries;
 +	UINT16 pictureCodec; // RDPGFX_CODECID_* of the last decoded picture
-+	UINT32 failedHEVC;   // in a row
-+	BOOL dropHEVC;       // reconnect without it
++	UINT32 failedCodec;  // AV1 or HEVC pictures in a row that did not decode
++	UINT16 dropCodec;    // reconnect without it, 0 for none
  
  	// Tracking connection state
  	volatile TSXConnectionState connection_state;
 diff --git a/client/iOS/FreeRDP/ios_freerdp.m b/client/iOS/FreeRDP/ios_freerdp.m
-index d43b8b8..a80c22e 100644
+index d43b8b8..9ac9081 100644
 --- a/client/iOS/FreeRDP/ios_freerdp.m
 +++ b/client/iOS/FreeRDP/ios_freerdp.m
 @@ -9,6 +9,7 @@
@@ -630,7 +980,7 @@ index d43b8b8..a80c22e 100644
  #import <winpr/clipboard.h>
  
  #import <freerdp/gdi/gdi.h>
-@@ -42,6 +43,104 @@ typedef struct
+@@ -42,6 +43,108 @@ typedef struct
  
  #pragma mark Connection helpers
  
@@ -667,7 +1017,7 @@ index d43b8b8..a80c22e 100644
 +}
 +
 +// Preserve FreeRDP's decoder statistics. Arm recovery across a background transition, and give up
-+// on HEVC if it does not decode.
++// on AV1 or HEVC if it does not decode.
 +static void ios_decode_result(RdpgfxClientContext *gfx, UINT16 codec,
 +                              const FREERDP_DECODE_RESULT *result, UINT64 ns)
 +{
@@ -678,22 +1028,24 @@ index d43b8b8..a80c22e 100644
 +	if (mfi->reportDecode)
 +		mfi->reportDecode(gfx, codec, result, ns);
 +	if (codec != RDPGFX_CODECID_AVC420 && codec != RDPGFX_CODECID_AVC444 &&
-+	    codec != RDPGFX_CODECID_AVC444v2 && codec != RDPGFX_CODECID_HEVC420)
++	    codec != RDPGFX_CODECID_AVC444v2 && codec != RDPGFX_CODECID_HEVC420 &&
++	    codec != RDPGFX_CODECID_AV1)
 +		return;
 +	@synchronized(mfi->events)
 +	{
 +		if (result->status == FREERDP_DECODE_PICTURE)
 +		{
 +			mfi->pictureCodec = codec;
-+			mfi->failedHEVC = 0;
++			mfi->failedCodec = 0;
 +		}
 +		if (!mfi->awaitingPicture)
 +		{
 +			// One lost picture fails all until the next IDR, which the server may never send.
-+			if (codec == RDPGFX_CODECID_HEVC420 && result->status == FREERDP_DECODE_FAILED &&
-+			    !mfi->background && ++mfi->failedHEVC == 3)
++			if ((codec == RDPGFX_CODECID_AV1 || codec == RDPGFX_CODECID_HEVC420) &&
++			    result->status == FREERDP_DECODE_FAILED && !mfi->background &&
++			    ++mfi->failedCodec == 3)
 +			{
-+				mfi->dropHEVC = TRUE;
++				mfi->dropCodec = codec;
 +				(void)SetEvent(mfi->handle);
 +			}
 +			return;
@@ -713,12 +1065,14 @@ index d43b8b8..a80c22e 100644
 +{
 +	@synchronized(mfi->events)
 +	{
-+		if (mfi->dropHEVC)
++		if (mfi->dropCodec != 0)
 +		{
-+			mfi->dropHEVC = FALSE;
-+			mfi->failedHEVC = 0;
-+			WLog_WARN(TAG, "HEVC does not decode, reconnecting with H.264");
-+			if (!freerdp_settings_set_bool(mfi->_context->settings, FreeRDP_GfxCodecHEVC, FALSE))
++			const BOOL av1 = mfi->dropCodec == RDPGFX_CODECID_AV1;
++			mfi->dropCodec = 0;
++			mfi->failedCodec = 0;
++			WLog_WARN(TAG, "%s does not decode, reconnecting without it", av1 ? "AV1" : "HEVC");
++			if (!freerdp_settings_set_bool(mfi->_context->settings,
++			                               av1 ? FreeRDP_GfxCodecAV1 : FreeRDP_GfxCodecHEVC, FALSE))
 +				return FALSE;
 +			mfi->recoveries++;
 +			return TRUE;
@@ -735,7 +1089,7 @@ index d43b8b8..a80c22e 100644
  static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConnectedEventArgs *e)
  {
  	WLog_INFO(TAG, "ios_OnChannelConnectedEventHandler, channel %s", e->name);
-@@ -63,6 +162,16 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
+@@ -63,6 +166,16 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
  		{
  			if (!gdi_graphics_pipeline_init(afc->_p.gdi, (RdpgfxClientContext *)e->pInterface))
  				WLog_ERR(TAG, "gdi_graphics_pipeline_init failed");
@@ -752,7 +1106,7 @@ index d43b8b8..a80c22e 100644
  		}
  		else
  		{
-@@ -78,6 +187,8 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
+@@ -78,6 +191,8 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
  	{
  		ios_disp_init(afc, (DispClientContext *)e->pInterface);
  	}
@@ -761,7 +1115,7 @@ index d43b8b8..a80c22e 100644
  }
  
  static void ios_OnChannelDisconnectedEventHandler(void *context,
-@@ -100,7 +211,12 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
+@@ -100,7 +215,12 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
  	{
  		if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
  		{
@@ -775,7 +1129,7 @@ index d43b8b8..a80c22e 100644
  		}
  		else
  		{
-@@ -116,6 +232,8 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
+@@ -116,6 +236,8 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
  	{
  		ios_disp_uninit(afc, (DispClientContext *)e->pInterface);
  	}
@@ -784,7 +1138,7 @@ index d43b8b8..a80c22e 100644
  }
  
  static BOOL ios_pre_connect(freerdp *instance)
-@@ -134,6 +252,9 @@ static BOOL ios_pre_connect(freerdp *instance)
+@@ -134,6 +256,9 @@ static BOOL ios_pre_connect(freerdp *instance)
  	                               Password && (Password && (strlen(Password) > 0))))
  		return FALSE;
  
@@ -794,7 +1148,7 @@ index d43b8b8..a80c22e 100644
  	if (!freerdp_settings_set_bool(settings, FreeRDP_GrabMouse, TRUE))
  		return FALSE;
  
-@@ -376,7 +497,7 @@ int ios_run_freerdp(freerdp *instance)
+@@ -376,7 +501,7 @@ int ios_run_freerdp(freerdp *instance)
  
  	mfi->connection_state = TSXConnectionConnected;
  	// Connection main loop
@@ -803,7 +1157,7 @@ index d43b8b8..a80c22e 100644
  
  	while (!freerdp_shall_disconnect_context(instance->context))
  	{
-@@ -385,14 +506,14 @@ int ios_run_freerdp(freerdp *instance)
+@@ -385,14 +510,14 @@ int ios_run_freerdp(freerdp *instance)
  		HANDLE handles[MAXIMUM_WAIT_OBJECTS] = WINPR_C_ARRAY_INIT;
  		pool = [[NSAutoreleasePool alloc] init];
  
@@ -820,7 +1174,7 @@ index d43b8b8..a80c22e 100644
  
  		status = WaitForMultipleObjects(nCount, handles, FALSE, INFINITE);
  
-@@ -409,18 +530,29 @@ int ios_run_freerdp(freerdp *instance)
+@@ -409,18 +534,29 @@ int ios_run_freerdp(freerdp *instance)
  			break;
  		}
  
@@ -855,7 +1209,7 @@ index d43b8b8..a80c22e 100644
  	CGContextRelease(mfi->bitmap_context);
  	mfi->bitmap_context = nullptr;
  	mfi->connection_state = TSXConnectionDisconnected;
-@@ -449,7 +581,7 @@ static BOOL ios_client_new(freerdp *instance, rdpContext *context)
+@@ -449,7 +585,7 @@ static BOOL ios_client_new(freerdp *instance, rdpContext *context)
  	ctx->mfi->_context = context;
  	ctx->mfi->instance = instance;
  
@@ -864,7 +1218,7 @@ index d43b8b8..a80c22e 100644
  		return FALSE;
  
  	instance->PreConnect = ios_pre_connect;
-@@ -471,7 +603,7 @@ static void ios_client_free(freerdp *instance, rdpContext *context)
+@@ -471,7 +607,7 @@ static void ios_client_free(freerdp *instance, rdpContext *context)
  		return;
  
  	mfi = ((mfContext *)context)->mfi;
@@ -1436,7 +1790,7 @@ index f49df81..6e1148d 100644
 +
  @end
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index 44048ef..a82b592 100644
+index 44048ef..8bae518 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
 @@ -12,6 +12,13 @@
@@ -1477,7 +1831,7 @@ index 44048ef..a82b592 100644
  	BOOL connected_via_3g = ![bookmark conntectedViaWLAN];
  
  	if (!addArgument(&argc, &argv, "iFreeRDP"))
-@@ -162,24 +179,46 @@ static void freeArguments(int argc, char **argv)
+@@ -162,24 +179,48 @@ static void freeArguments(int argc, char **argv)
  			goto out_free;
  	}
  
@@ -1497,11 +1851,13 @@ index 44048ef..a82b592 100644
 +		// In FreeRDP 3.x, naming a single /gfx codec disables all unnamed codecs.
 +		// Explicitly enable AVC444 (v1 & v2), AVC420, AVC-mixed, and Progressive so servers
 +		// such as Fedora gnome-remote-desktop can negotiate AVC444 or AVC420 seamlessly.
-+		// HEVC is an offer on top of these, for servers that know it.
++		// HEVC and AV1 are offers on top of these, for servers that know them.
 +		const BOOL hevc = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC);
++		const BOOL av1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1);
 +		if (!addArgument(&argc, &argv,
-+		                 "/gfx:AVC444:on,AVC420:on,AVC-mixed:on,progressive:on%s%s",
-+		                 use_rfx ? ",RFX:on" : "", hevc ? ",HEVC:i420" : ""))
++		                 "/gfx:AVC444:on,AVC420:on,AVC-mixed:on,progressive:on%s%s%s",
++		                 use_rfx ? ",RFX:on" : "", hevc ? ",HEVC:i420" : "",
++		                 av1 ? ",AV1:i420" : ""))
  			goto out_free;
 -
 -	if ([_params boolForKey:@"perf_h264" with3GEnabled:connected_via_3g])
@@ -1537,7 +1893,18 @@ index 44048ef..a82b592 100644
  
  	if (!addArgument(&argc, &argv, "/cache:bitmap:on,glyph:on"))
  		goto out_free;
-@@ -290,6 +329,10 @@ out_free:
+@@ -244,6 +285,10 @@ static void freeArguments(int argc, char **argv)
+ 			break;
+ 	}
+ 
++	if ([_params boolForKey:@"microphone"])
++		if (!addArgument(&argc, &argv, "/microphone:sys:ios"))
++			goto out_free;
++
+ 	// ts gateway settings
+ 	if ([_params boolForKey:@"enable_tsg_settings"])
+ 	{
+@@ -290,6 +335,10 @@ out_free:
  	[_params release];
  	[_ui_request_completed release];
  	ios_freerdp_free(_freerdp);
@@ -1548,7 +1915,7 @@ index 44048ef..a82b592 100644
  	[super dealloc];
  }
  
-@@ -392,16 +435,40 @@ out_free:
+@@ -392,16 +441,40 @@ out_free:
  #pragma mark -
  #pragma mark Input events
  
@@ -1591,7 +1958,7 @@ index 44048ef..a82b592 100644
  	ios_events_send([self mfi],
  	                [NSDictionary dictionaryWithObjectsAndKeys:@"clipboard", @"type",
  	                                                           [NSNumber numberWithBool:hasText],
-@@ -420,10 +487,138 @@ out_free:
+@@ -420,10 +493,138 @@ out_free:
  #pragma mark -
  #pragma mark Server events (main thread)
  
@@ -1733,7 +2100,7 @@ index 44048ef..a82b592 100644
  }
  
  - (void)setRemoteCursor:(RDPCursor *)cursor
-@@ -459,6 +654,41 @@ out_free:
+@@ -459,6 +660,41 @@ out_free:
  #pragma mark -
  #pragma mark interface functions
  
@@ -1775,7 +2142,7 @@ index 44048ef..a82b592 100644
  - (UIImage *)getScreenshotWithSize:(CGSize)size
  {
  	NSAssert([self mfi]->bitmap_context != nil,
-@@ -469,6 +699,7 @@ out_free:
+@@ -469,6 +705,7 @@ out_free:
  	CGContextScaleCTM(UIGraphicsGetCurrentContext(), 1.0, -1.0);
  	CGContextDrawImage(UIGraphicsGetCurrentContext(), CGRectMake(0, 0, size.width, size.height),
  	                   cgImage);
@@ -1783,7 +2150,7 @@ index 44048ef..a82b592 100644
  	UIImage *viewImage = UIGraphicsGetImageFromCurrentImageContext();
  	UIGraphicsEndImageContext();
  	CGImageRelease(cgImage);
-@@ -485,6 +716,184 @@ out_free:
+@@ -485,6 +722,192 @@ out_free:
  	return _name;
  }
  
@@ -1836,6 +2203,7 @@ index 44048ef..a82b592 100644
 +	const uint64_t framesDecoded = ios_stat_by_name(ctx, "RDPGFX_FRAMES_DECODED");
 +	const uint64_t framesUnack = ios_stat_by_name(ctx, "RDPGFX_FRAMES_UNACKNOWLEDGED");
 +
++	const uint64_t cntAV1 = ios_stat_by_name(ctx, "RDPGFX_CODECID_AV1");
 +	const uint64_t cntHevc420 = ios_stat_by_name(ctx, "RDPGFX_CODECID_HEVC420");
 +	const uint64_t cntAvc444v2 = ios_stat_by_name(ctx, "RDPGFX_CODECID_AVC444v2");
 +	const uint64_t cntAvc444 = ios_stat_by_name(ctx, "RDPGFX_CODECID_AVC444");
@@ -1850,8 +2218,14 @@ index 44048ef..a82b592 100644
 +	const char *primaryCodecLabel = "Waiting";
 +	const char *primaryStatPrefix = NULL;
 +
-+	// the server may change between HEVC and H.264
-+	if (pictureCodec == RDPGFX_CODECID_HEVC420)
++	// the server may change between AV1, HEVC and H.264
++	if (pictureCodec == RDPGFX_CODECID_AV1)
++	{
++		primaryCodecId = RDPGFX_CODECID_AV1;
++		primaryCodecLabel = "AV1";
++		primaryStatPrefix = "RDPGFX_CODECID_AV1";
++	}
++	else if (pictureCodec == RDPGFX_CODECID_HEVC420)
 +	{
 +		primaryCodecId = RDPGFX_CODECID_HEVC420;
 +		primaryCodecLabel = "HEVC420";
@@ -1954,13 +2328,14 @@ index 44048ef..a82b592 100644
 +	return [NSString
 +	    stringWithFormat:@"%ux%u (%ubpp) | GFX %s | %s%@ | %@\n"
 +	                     @"RX %.2f Mbps (%.1f MB) | TX %.0f kbps | RTT %llu ms\n"
-+	                     @"%.1f fps | dec %.2f/%.2f ms | unack %llu | 265:%llu 444:%llu 420:%llu prog:%llu\n"
++	                     @"%.1f fps | dec %.2f/%.2f ms | unack %llu | AV1:%llu 265:%llu 444:%llu 420:%llu prog:%llu\n"
 +	                     @"RTT base %llu ms | input %lu B | merged %u | video resets %u",
 +	                     width, height, bpp, capsStr ? capsStr : "?", primaryCodecLabel,
 +	                     backendPart, self.nativeTouchAvailable ? @"RDPEI" : @"Mouse",
 +	                     rxMbps, totalRxMB, txKbps, (unsigned long long)rttMs, fps,
 +	                     avgDecodeMs, maxDecodeMs, (unsigned long long)framesUnack,
-+	                     (unsigned long long)cntHevc420, (unsigned long long)(cntAvc444 + cntAvc444v2),
++	                     (unsigned long long)cntAV1, (unsigned long long)cntHevc420,
++	                     (unsigned long long)(cntAvc444 + cntAvc444v2),
 +	                     (unsigned long long)cntAvc420, (unsigned long long)cntProg, (unsigned long long)baseMs,
 +	                     (unsigned long)pending, (unsigned)merged, (unsigned)recoveries];
 +}
@@ -1968,7 +2343,7 @@ index 44048ef..a82b592 100644
  @end
  
  #pragma mark -
-@@ -588,6 +997,7 @@ out_free:
+@@ -588,6 +1011,7 @@ out_free:
  
  - (void)sessionBitmapContextWillChange
  {
@@ -1976,6 +2351,20 @@ index 44048ef..a82b592 100644
  	if ([[self delegate] respondsToSelector:@selector(sessionBitmapContextWillChange:)])
  		[[self delegate] sessionBitmapContextWillChange:self];
  }
+diff --git a/client/iOS/Resources/en.lproj/Localizable.strings b/client/iOS/Resources/en.lproj/Localizable.strings
+index 1ef6d90..050ef11 100644
+--- a/client/iOS/Resources/en.lproj/Localizable.strings
++++ b/client/iOS/Resources/en.lproj/Localizable.strings
+@@ -148,6 +148,9 @@
+ /* Menu Animations performance setting */
+ "Menu Animation" = "Menu Animation";
+ 
++/* 'Microphone': Bookmark microphone settings */
++"Microphone" = "Microphone";
++
+ /* 'My Computers': section manual bookmarks header */
+ "My Computers" = "My Computers";
+ 
 diff --git a/client/iOS/Views/RDPSessionView.h b/client/iOS/Views/RDPSessionView.h
 index 722bccc..7c3d5f5 100644
 --- a/client/iOS/Views/RDPSessionView.h
@@ -2007,7 +2396,7 @@ index 722bccc..7c3d5f5 100644
  
  @end
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 71f36d9..8849e34 100644
+index 71f36d9..86f6a4d 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
 @@ -9,12 +9,12 @@
@@ -2238,7 +2627,7 @@ index 71f36d9..8849e34 100644
  
  	NSError *error = nil;
  	id<MTLLibrary> library = [_metalDevice newLibraryWithSource:shaderSource
-@@ -221,16 +295,67 @@
+@@ -221,16 +295,73 @@
  		return;
  	}
  
@@ -2294,10 +2683,16 @@ index 71f36d9..8849e34 100644
 +	double rate = _sampleTime > 0 && now > _sampleTime ? _presented / (now - _sampleTime) : 0;
 +	_sampleTime = now;
 +	_presented = 0;
++	// the desktop is only sharp if the drawable has the size it is shown at
++	const CGSize shown = [self convertRect:[self bounds] toView:nil].size;
++	const CGFloat scale = [[[self window] screen] nativeScale];
 +	return [NSString
-+	    stringWithFormat:@"Metal %.1f fps | last %.1f ms | merged %lu | retry %lu | direct %lu",
++	    stringWithFormat:@"Metal %.1f fps | last %.1f ms | merged %lu | retry %lu | direct %lu\n"
++	                     @"Drawable %.0fx%.0f | shown at %.0fx%.0f",
 +	                     rate, _lastPresentMS, (unsigned long)_coalesced,
-+	                     (unsigned long)_retryCount, (unsigned long)_pictures];
++	                     (unsigned long)_retryCount, (unsigned long)_pictures,
++	                     _drawableSize.width, _drawableSize.height, shown.width * scale,
++	                     shown.height * scale];
 +}
 +
  - (void)configureDesktopTexture
@@ -2307,7 +2702,7 @@ index 71f36d9..8849e34 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  
-@@ -248,13 +373,15 @@
+@@ -248,13 +379,15 @@
  	                                                       width:width
  	                                                      height:height
  	                                                   mipmapped:NO];
@@ -2324,7 +2719,7 @@ index 71f36d9..8849e34 100644
  	[_displayLink setPaused:YES];
  	_hasPendingDirtyRect = NO;
  	_pendingDirtyRect = CGRectNull;
-@@ -272,14 +399,25 @@
+@@ -272,14 +405,25 @@
  	if (CGRectIsNull(rect) || CGRectIsEmpty(rect))
  		return;
  
@@ -2351,7 +2746,7 @@ index 71f36d9..8849e34 100644
  		[_displayLink setPaused:NO];
  }
  
-@@ -306,10 +444,88 @@
+@@ -306,10 +450,88 @@
  		                                             [_desktopTexture height])];
  }
  
@@ -2441,7 +2836,7 @@ index 71f36d9..8849e34 100644
  	{
  		[_displayLink setPaused:YES];
  		return;
-@@ -323,29 +539,38 @@
+@@ -323,29 +545,38 @@
  		return;
  	}
  
@@ -2500,7 +2895,7 @@ index 71f36d9..8849e34 100644
  
  	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
  	[[pass colorAttachments][0] setTexture:[drawable texture]];
-@@ -353,17 +578,48 @@
+@@ -353,17 +584,48 @@
  	[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
  	[[pass colorAttachments][0] setClearColor:MTLClearColorMake(0.0, 0.0, 0.0, 1.0)];
  
@@ -2554,7 +2949,7 @@ index 71f36d9..8849e34 100644
  }
  
  static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
-@@ -497,9 +753,13 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+@@ -497,9 +759,13 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
  	[_displayLinkTarget release];
  	[_desktopTexture release];
  	[_pipelineState release];
@@ -2669,7 +3064,7 @@ index b6dd1ea..2c559d4 100644
 +  INSTALL_COMMAND ${CMAKE_COMMAND} -E env ${_ff_env} make install
  )
 diff --git a/client/iOS/cmake/ExternalFreeRDP.cmake b/client/iOS/cmake/ExternalFreeRDP.cmake
-index 5691e12..d426b0d 100644
+index 5691e12..363d989 100644
 --- a/client/iOS/cmake/ExternalFreeRDP.cmake
 +++ b/client/iOS/cmake/ExternalFreeRDP.cmake
 @@ -18,6 +18,8 @@ set(FREERDP_EXTRA_CMAKE_ARGS
@@ -2681,13 +3076,14 @@ index 5691e12..d426b0d 100644
      -DWITH_CLIENT_SDL:BOOL=OFF
      -DWITH_SAMPLE:BOOL=OFF
      -DWITH_SERVER:BOOL=OFF
-@@ -29,7 +31,9 @@ set(FREERDP_EXTRA_CMAKE_ARGS
+@@ -29,7 +31,10 @@ set(FREERDP_EXTRA_CMAKE_ARGS
      -DWITH_INTERNAL_MD4:BOOL=ON
      -DWITH_INTERNAL_MD5:BOOL=ON
      -DWITH_OPENSSL:BOOL=${WITH_OPENSSL}
 -    -DWITH_VIDEOTOOLBOX:BOOL=ON
 +    -DWITH_APPLE_VIDEOTOOLBOX:BOOL=ON
 +    -DWITH_GFX_AZURE:BOOL=ON
++    -DWITH_GFX_AV1:BOOL=ON
 +    -DWITH_FFMPEG_HWACCEL:BOOL=${WITH_FFMPEG}
      -DWITH_FFMPEG:BOOL=${WITH_FFMPEG}
      -DWITH_VIDEO_FFMPEG:BOOL=${WITH_FFMPEG}
@@ -2765,7 +3161,7 @@ index 4970407..67e03ef 100644
    INSTALL_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make install_sw
  )
 diff --git a/client/iOS/iFreeRDP.plist.in b/client/iOS/iFreeRDP.plist.in
-index 582576a..7b729b0 100644
+index 582576a..7323574 100644
 --- a/client/iOS/iFreeRDP.plist.in
 +++ b/client/iOS/iFreeRDP.plist.in
 @@ -2,6 +2,8 @@
@@ -2777,15 +3173,26 @@ index 582576a..7b729b0 100644
  	<key>CFBundleDevelopmentRegion</key>
  	<string>English</string>
  	<key>CFBundleDisplayName</key>
+@@ -68,6 +70,10 @@
+ 		<string>UIInterfaceOrientationLandscapeLeft</string>
+ 		<string>UIInterfaceOrientationLandscapeRight</string>
+ 	</array>
++	<key>UIBackgroundModes</key>
++	<array>
++		<string>audio</string>
++	</array>
+ 	<key>NSCameraUsageDescription</key>
+ 	<string>FreeRDP uses your camera when you enable camera redirection to a remote desktop.</string>
+ 	<key>NSMicrophoneUsageDescription</key>
 diff --git a/include/freerdp/client/rdpgfx.h b/include/freerdp/client/rdpgfx.h
-index 6d97ef9..437b40a 100644
+index 6d97ef9..71ec2cf 100644
 --- a/include/freerdp/client/rdpgfx.h
 +++ b/include/freerdp/client/rdpgfx.h
 @@ -131,6 +131,28 @@ extern "C"
  	typedef void (*pcRdpgfxDecodeResult)(RdpgfxClientContext* context, UINT16 codecId,
  	                                     const FREERDP_DECODE_RESULT* result, UINT64 decodeNS);
  
-+	/** @brief Offer a decoded AVC420 or HEVC420 picture to the client
++	/** @brief Offer a decoded AVC420, HEVC420 or AV1 picture to the client
 +	 *
 +	 *  A client that draws the picture itself saves its conversion to RGB and the copies to the
 +	 *  output's buffer. The output's buffer is out of date in the areas drawn this way until
@@ -2819,6 +3226,39 @@ index 6d97ef9..437b40a 100644
  	};
  
  	FREERDP_API void rdpgfx_client_context_free(RdpgfxClientContext* context);
+diff --git a/include/freerdp/codec/av1.h b/include/freerdp/codec/av1.h
+index d9bbb7b..9f30574 100644
+--- a/include/freerdp/codec/av1.h
++++ b/include/freerdp/codec/av1.h
+@@ -51,7 +51,9 @@ extern "C"
+ 		FREERDP_AV1_CONTEXT_OPTION_CQ_LEVEL, /**< the quality of FREERDP_AV1_Q and FREERDP_AV1_CQ,
+ 		                                          1 to 63 (lower is better); 0 leaves libaom's */
+ 		FREERDP_AV1_CONTEXT_OPTION_THREADS,  /**< encoder threads, 0 for up to 4 */
+-		FREERDP_AV1_CONTEXT_OPTION_SPEED     /**< libaom's cpu-used, 0 (slowest) to 12 */
++		FREERDP_AV1_CONTEXT_OPTION_SPEED,    /**< libaom's cpu-used, 0 (slowest) to 12 */
++		FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE /**< see H264_CONTEXT_OPTION_HW_PICTURE, reads 0
++		                                           where the decoder has no such pictures */
+ 	} FREERDP_AV1_CONTEXT_OPTION;
+ 
+ 	WINPR_ATTR_NODISCARD
+@@ -92,6 +94,17 @@ extern "C"
+ 	FREERDP_API BOOL freerdp_av1_context_get_last_decode(const FREERDP_AV1_CONTEXT* av1,
+ 	                                                     FREERDP_DECODE_RESULT* result);
+ 
++	/** @brief See h264_context_get_picture() */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API void* freerdp_av1_context_get_picture(const FREERDP_AV1_CONTEXT* av1);
++
++	/** @brief See h264_context_convert_picture() */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API BOOL freerdp_av1_context_convert_picture(FREERDP_AV1_CONTEXT* av1, BYTE* pDstData,
++	                                                     DWORD DstFormat, UINT32 nDstStep,
++	                                                     const RECTANGLE_16* regionRects,
++	                                                     UINT32 numRegionRects);
++
+ 	FREERDP_API void freerdp_av1_context_free(FREERDP_AV1_CONTEXT* av1);
+ 
+ 	/** @brief create a new encoder/decoder instance for AV1 streams
 diff --git a/include/freerdp/codec/h264.h b/include/freerdp/codec/h264.h
 index 2057f90..9e0366e 100644
 --- a/include/freerdp/codec/h264.h
@@ -2926,8 +3366,446 @@ index 232b49d..ff09907 100644
  	};
  	typedef struct gdi_gfx_surface gdiGfxSurface;
  
+diff --git a/libfreerdp/codec/CMakeLists.txt b/libfreerdp/codec/CMakeLists.txt
+index f3b10eb..175966a 100644
+--- a/libfreerdp/codec/CMakeLists.txt
++++ b/libfreerdp/codec/CMakeLists.txt
+@@ -173,6 +173,8 @@ if(WITH_GFX_AV1)
+     message(STATUS "AV1 decoder: dav1d")
+   elseif(WITH_AOM AND AOM_FOUND)
+     message(STATUS "AV1 decoder: libaom")
++  elseif(WITH_APPLE_VIDEOTOOLBOX)
++    message(STATUS "AV1 decoder: VideoToolbox")
+   else()
+     message(STATUS "AV1 decoder: none (need -DWITH_DAV1D=ON or -DWITH_AOM=ON)")
+   endif()
+@@ -190,7 +192,6 @@ cmake_dependent_option(
+ )
+ if(WITH_AV1_VIDEOTOOLBOX)
+   add_compile_definitions(WITH_AV1_VIDEOTOOLBOX)
+-  list(APPEND CODEC_SRCS av1_videotoolbox.c av1_videotoolbox.h)
+   find_library(VIDEOTOOLBOX_FRAMEWORK VideoToolbox REQUIRED)
+   find_library(COREMEDIA_FRAMEWORK CoreMedia REQUIRED)
+   find_library(COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
+@@ -200,6 +201,10 @@ if(WITH_AV1_VIDEOTOOLBOX)
+   )
+   message(STATUS "AV1 decoder: VideoToolbox first")
+ endif()
++# h264_videotoolbox.m uses it as well
++if(WITH_GFX_AV1 AND (WITH_AV1_VIDEOTOOLBOX OR WITH_APPLE_VIDEOTOOLBOX))
++  list(APPEND CODEC_SRCS av1_videotoolbox.c av1_videotoolbox.h)
++endif()
+ 
+ cmake_dependent_option(WITH_AVM "[AV2] compile with AVM" OFF "WITH_GFX_AV2" OFF)
+ cmake_dependent_option(WITH_DAV2D "[AV2] compile with DAV2D" OFF "WITH_GFX_AV2" OFF)
+diff --git a/libfreerdp/codec/av1.c b/libfreerdp/codec/av1.c
+index a0120d3..8e87751 100644
+--- a/libfreerdp/codec/av1.c
++++ b/libfreerdp/codec/av1.c
+@@ -1154,6 +1154,120 @@ fail:
+ 	freerdp_av1_context_free(ctx);
+ 	return nullptr;
+ }
++
++void* freerdp_av1_context_get_picture(WINPR_ATTR_UNUSED const FREERDP_AV1_CONTEXT* av1)
++{
++	return nullptr;
++}
++
++BOOL freerdp_av1_context_convert_picture(WINPR_ATTR_UNUSED FREERDP_AV1_CONTEXT* av1,
++                                         WINPR_ATTR_UNUSED BYTE* pDstData,
++                                         WINPR_ATTR_UNUSED DWORD DstFormat,
++                                         WINPR_ATTR_UNUSED UINT32 nDstStep,
++                                         WINPR_ATTR_UNUSED const RECTANGLE_16* regionRects,
++                                         WINPR_ATTR_UNUSED UINT32 numRegionRects)
++{
++	return FALSE;
++}
++
++#elif defined(WITH_APPLE_VIDEOTOOLBOX)
++
++/* Hardware only: the decoder of h264_videotoolbox.m, as for HEVC */
++struct S_FREERDP_AV1_CONTEXT
++{
++	H264_CONTEXT* context;
++};
++
++BOOL freerdp_av1_context_set_option(FREERDP_AV1_CONTEXT* av1, FREERDP_AV1_CONTEXT_OPTION option,
++                                    UINT32 value)
++{
++	WINPR_ASSERT(av1);
++	switch (option)
++	{
++		case FREERDP_AV1_CONTEXT_OPTION_PROFILE:
++			return value == 0;
++		case FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE:
++			return h264_context_set_option(av1->context, H264_CONTEXT_OPTION_HW_PICTURE, value);
++		default: /* the others are for an encoder */
++			return FALSE;
++	}
++}
++
++UINT32 freerdp_av1_context_get_option(FREERDP_AV1_CONTEXT* av1, FREERDP_AV1_CONTEXT_OPTION option)
++{
++	WINPR_ASSERT(av1);
++	if (option == FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE)
++		return h264_context_get_option(av1->context, H264_CONTEXT_OPTION_HW_PICTURE);
++	return 0;
++}
++
++INT32 freerdp_av1_compress(WINPR_ATTR_UNUSED FREERDP_AV1_CONTEXT* av1,
++                           WINPR_ATTR_UNUSED const BYTE* pSrcData,
++                           WINPR_ATTR_UNUSED DWORD SrcFormat, WINPR_ATTR_UNUSED UINT32 nSrcStep,
++                           WINPR_ATTR_UNUSED UINT32 nSrcWidth, WINPR_ATTR_UNUSED UINT32 nSrcHeight,
++                           WINPR_ATTR_UNUSED const RECTANGLE_16* regionRect,
++                           WINPR_ATTR_UNUSED BYTE** ppDstData, WINPR_ATTR_UNUSED UINT32* pDstSize,
++                           WINPR_ATTR_UNUSED RDPGFX_H264_METABLOCK* meta)
++{
++	return -1;
++}
++
++INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UINT32 SrcSize,
++                             BYTE* pDstData, DWORD DstFormat, UINT32 nDstStep, UINT32 nDstWidth,
++                             UINT32 nDstHeight, const RECTANGLE_16* regionRects,
++                             UINT32 numRegionRect)
++{
++	WINPR_ASSERT(av1);
++	return h26X_decompress(av1->context, pSrcData, SrcSize, pDstData, DstFormat, nDstStep,
++	                       nDstWidth, nDstHeight, regionRects, numRegionRect);
++}
++
++BOOL freerdp_av1_context_get_last_decode(const FREERDP_AV1_CONTEXT* av1,
++                                         FREERDP_DECODE_RESULT* result)
++{
++	return av1 && h264_context_get_last_decode(av1->context, result);
++}
++
++void* freerdp_av1_context_get_picture(const FREERDP_AV1_CONTEXT* av1)
++{
++	return av1 ? h264_context_get_picture(av1->context) : nullptr;
++}
++
++BOOL freerdp_av1_context_convert_picture(FREERDP_AV1_CONTEXT* av1, BYTE* pDstData, DWORD DstFormat,
++                                         UINT32 nDstStep, const RECTANGLE_16* regionRects,
++                                         UINT32 numRegionRects)
++{
++	return av1 && h264_context_convert_picture(av1->context, pDstData, DstFormat, nDstStep,
++	                                           regionRects, numRegionRects);
++}
++
++BOOL freerdp_av1_context_reset(FREERDP_AV1_CONTEXT* av1, UINT32 width, UINT32 height)
++{
++	WINPR_ASSERT(av1);
++	return h264_context_reset(av1->context, width, height);
++}
++
++void freerdp_av1_context_free(FREERDP_AV1_CONTEXT* av1)
++{
++	if (!av1)
++		return;
++	h264_context_free(av1->context);
++	free(av1);
++}
++
++FREERDP_AV1_CONTEXT* freerdp_av1_context_new(BOOL Compressor)
++{
++	FREERDP_AV1_CONTEXT* ctx = calloc(1, sizeof(FREERDP_AV1_CONTEXT));
++	if (!ctx)
++		return nullptr;
++	ctx->context = h264_context_new_ex(Compressor, FALSE, FALSE, TRUE);
++	if (!ctx->context)
++	{
++		free(ctx);
++		return nullptr;
++	}
++	return ctx;
++}
+ #else
+ 
+ struct S_FREERDP_AV1_CONTEXT
+@@ -1230,4 +1344,19 @@ FREERDP_AV1_CONTEXT* freerdp_av1_context_new(BOOL Compressor)
+ 	ctx->log = WLog_Get(TAG);
+ 	return ctx;
+ }
++
++void* freerdp_av1_context_get_picture(WINPR_ATTR_UNUSED const FREERDP_AV1_CONTEXT* av1)
++{
++	return nullptr;
++}
++
++BOOL freerdp_av1_context_convert_picture(WINPR_ATTR_UNUSED FREERDP_AV1_CONTEXT* av1,
++                                         WINPR_ATTR_UNUSED BYTE* pDstData,
++                                         WINPR_ATTR_UNUSED DWORD DstFormat,
++                                         WINPR_ATTR_UNUSED UINT32 nDstStep,
++                                         WINPR_ATTR_UNUSED const RECTANGLE_16* regionRects,
++                                         WINPR_ATTR_UNUSED UINT32 numRegionRects)
++{
++	return FALSE;
++}
+ #endif
+diff --git a/libfreerdp/codec/av1_videotoolbox.c b/libfreerdp/codec/av1_videotoolbox.c
+index 2604e32..22d2108 100644
+--- a/libfreerdp/codec/av1_videotoolbox.c
++++ b/libfreerdp/codec/av1_videotoolbox.c
+@@ -40,19 +40,6 @@
+ 
+ #include "av1_videotoolbox.h"
+ 
+-/* kCMVideoCodecType_AV1, spelled out for SDKs older than macOS 13 */
+-#define AV1_VT_CODEC_TYPE ((CMVideoCodecType)0x61763031) /* 'av01' */
+-
+-enum
+-{
+-	OBU_SEQUENCE_HEADER = 1,
+-	OBU_TEMPORAL_DELIMITER = 2,
+-	OBU_FRAME_HEADER = 3,
+-	OBU_TILE_GROUP = 4,
+-	OBU_FRAME = 6,
+-	OBU_PADDING = 15
+-};
+-
+ struct S_AV1_VT
+ {
+ 	wLog* log;
+@@ -310,26 +297,26 @@ static CFDictionaryRef av1_vt_dictionary(const void* key, const void* value)
+ 	                          &kCFTypeDictionaryValueCallBacks);
+ }
+ 
+-/* Return: TRUE, AV1_VT_UNSUPPORTED, AV1_VT_INVALID (nothing changed) or -1 */
+-static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE* payload,
+-                         size_t payloadSize)
++INT32 av1_vt_create_format(wLog* log, const BYTE* obu, size_t obuSize, const BYTE* payload,
++                           size_t payloadSize, AV1_VT_FORMAT* format)
+ {
++	WINPR_ASSERT(obu);
++	WINPR_ASSERT(payload);
++	WINPR_ASSERT(format);
++
+ 	AV1_VT_SEQ s = WINPR_C_ARRAY_INIT;
+ 	if (!av1_vt_parse_sequence_header(payload, payloadSize, &s))
+ 	{
+-		WLog_Print(vt->log, WLOG_WARN, "AV1 sequence header too short");
++		WLog_Print(log, WLOG_WARN, "AV1 sequence header too short");
+ 		return AV1_VT_INVALID;
+ 	}
+ 
+-	/* a new stream: the old session is done */
+-	av1_vt_close(vt);
+-
+ 	/* What av1.c converts: 8 bit 4:2:0 and 4:4:4 */
+ 	const BOOL i420 = (s.subsamplingX == 1) && (s.subsamplingY == 1);
+ 	const BOOL i444 = (s.subsamplingX == 0) && (s.subsamplingY == 0);
+ 	if (s.highBitdepth || s.mono || (!i420 && !i444))
+ 	{
+-		WLog_Print(vt->log, WLOG_DEBUG,
++		WLog_Print(log, WLOG_DEBUG,
+ 		           "AV1 profile %" PRIu32 " high bit depth %" PRIu32 " mono %" PRIu32
+ 		           " subsampling %" PRIu32 "x%" PRIu32 ": not for VideoToolbox",
+ 		           s.profile, s.highBitdepth, s.mono, s.subsamplingX, s.subsamplingY);
+@@ -349,20 +336,70 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
+ 	av1c[3] = 0;
+ 	memcpy(&av1c[4], obu, obuSize);
+ 
+-	INT32 rc = AV1_VT_UNSUPPORTED;
++	INT32 rc = -1;
+ 	CFDataRef record =
+ 	    CFDataCreate(kCFAllocatorDefault, av1c, WINPR_ASSERTING_INT_CAST(CFIndex, 4 + obuSize));
+ 	free(av1c);
+ 	CFDictionaryRef atoms = record ? av1_vt_dictionary(CFSTR("av1C"), record) : nullptr;
++	const void* keys[] = { kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms,
++		                   kCMFormatDescriptionExtension_FullRangeVideo };
++	const void* values[] = { atoms, s.fullRange ? kCFBooleanTrue : kCFBooleanFalse };
+ 	CFDictionaryRef extensions =
+-	    atoms ? av1_vt_dictionary(kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms,
+-	                              atoms)
++	    atoms ? CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
++	                               &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)
+ 	          : nullptr;
++	if (extensions)
++	{
++		CMVideoFormatDescriptionRef description = nullptr;
++		const OSStatus status = CMVideoFormatDescriptionCreate(
++		    kCFAllocatorDefault, AV1_VT_CODEC_TYPE, WINPR_ASSERTING_INT_CAST(int32_t, s.width),
++		    WINPR_ASSERTING_INT_CAST(int32_t, s.height), extensions, &description);
++		if (status == noErr)
++		{
++			format->description = description;
++			format->profile = s.profile;
++			format->level = s.level0;
++			format->width = s.width;
++			format->height = s.height;
++			format->i444 = i444;
++			format->fullRange = s.fullRange != 0;
++			rc = TRUE;
++		}
++		else
++		{
++			WLog_Print(log, WLOG_WARN, "CMVideoFormatDescriptionCreate: %d", (int)status);
++			rc = AV1_VT_UNSUPPORTED;
++		}
++	}
++	if (extensions)
++		CFRelease(extensions);
++	if (atoms)
++		CFRelease(atoms);
++	if (record)
++		CFRelease(record);
++	return rc;
++}
++
++/* Return: TRUE, AV1_VT_UNSUPPORTED, AV1_VT_INVALID (nothing changed) or -1 */
++static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE* payload,
++                         size_t payloadSize)
++{
++	AV1_VT_FORMAT s = WINPR_C_ARRAY_INIT;
++	INT32 rc = av1_vt_create_format(vt->log, obu, obuSize, payload, payloadSize, &s);
++	if (rc == AV1_VT_INVALID)
++		return rc;
++
++	/* a new stream: the old session is done */
++	av1_vt_close(vt);
++	if (rc != TRUE)
++		return rc;
++	vt->format = s.description;
++	rc = AV1_VT_UNSUPPORTED;
+ 
+ 	/* The decoder's own bi-planar layout and the stream's range: no conversion in
+ 	 * VideoToolbox, the samples come out as decoded. */
+ 	OSType pixelFormat = 0;
+-	if (i444)
++	if (s.i444)
+ 		pixelFormat = s.fullRange ? kCVPixelFormatType_444YpCbCr8BiPlanarFullRange
+ 		                          : kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange;
+ 	else
+@@ -375,32 +412,23 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
+ 	CFDictionaryRef specification = av1_vt_dictionary(
+ 	    kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder, kCFBooleanTrue);
+ 
+-	if (!extensions || !attributes || !specification)
++	if (!attributes || !specification)
+ 	{
+ 		rc = -1;
+ 		goto out;
+ 	}
+ 
+-	OSStatus status = CMVideoFormatDescriptionCreate(
+-	    kCFAllocatorDefault, AV1_VT_CODEC_TYPE, WINPR_ASSERTING_INT_CAST(int32_t, s.width),
+-	    WINPR_ASSERTING_INT_CAST(int32_t, s.height), extensions, &vt->format);
+-	if (status != noErr)
+-	{
+-		WLog_Print(vt->log, WLOG_WARN, "CMVideoFormatDescriptionCreate: %d", (int)status);
+-		goto out;
+-	}
+-
+ 	const VTDecompressionOutputCallbackRecord callback = { .decompressionOutputCallback =
+ 		                                                       av1_vt_output,
+ 		                                                   .decompressionOutputRefCon = vt };
+-	status = VTDecompressionSessionCreate(kCFAllocatorDefault, vt->format, specification,
+-	                                      attributes, &callback, &vt->session);
++	const OSStatus status = VTDecompressionSessionCreate(
++	    kCFAllocatorDefault, vt->format, specification, attributes, &callback, &vt->session);
+ 	if (status != noErr)
+ 	{
+ 		WLog_Print(vt->log, WLOG_INFO,
+ 		           "VideoToolbox can't decode AV1 profile %" PRIu32 " %s %" PRIu32 "x%" PRIu32
+ 		           " (%d): software decoder",
+-		           s.profile, i444 ? "4:4:4" : "4:2:0", s.width, s.height, (int)status);
++		           s.profile, s.i444 ? "4:4:4" : "4:2:0", s.width, s.height, (int)status);
+ 		goto out;
+ 	}
+ 	(void)VTSessionSetProperty(vt->session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
+@@ -413,11 +441,11 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
+ 	}
+ 	memcpy(vt->seq, obu, obuSize);
+ 	vt->seqSize = obuSize;
+-	vt->i444 = i444;
++	vt->i444 = s.i444;
+ 	WLog_Print(vt->log, WLOG_DEBUG,
+ 	           "VideoToolbox AV1 session: profile %" PRIu32 " level %" PRIu32 " %s %" PRIu32
+ 	           "x%" PRIu32 " %s range",
+-	           s.profile, s.level0, i444 ? "4:4:4" : "4:2:0", s.width, s.height,
++	           s.profile, s.level, s.i444 ? "4:4:4" : "4:2:0", s.width, s.height,
+ 	           s.fullRange ? "full" : "video");
+ 	rc = TRUE;
+ 
+@@ -428,18 +456,12 @@ out:
+ 		CFRelease(attributes);
+ 	if (pfNumber)
+ 		CFRelease(pfNumber);
+-	if (extensions)
+-		CFRelease(extensions);
+-	if (atoms)
+-		CFRelease(atoms);
+-	if (record)
+-		CFRelease(record);
+ 	if (rc != TRUE)
+ 		av1_vt_close(vt);
+ 	return rc;
+ }
+ 
+-static BOOL av1_vt_leb128(const BYTE* p, size_t size, size_t* pos, UINT64* value)
++BOOL av1_vt_leb128(const BYTE* p, size_t size, size_t* pos, UINT64* value)
+ {
+ 	*value = 0;
+ 	for (unsigned i = 0; i < 8; i++)
+diff --git a/libfreerdp/codec/av1_videotoolbox.h b/libfreerdp/codec/av1_videotoolbox.h
+index 75bb057..c2bdee4 100644
+--- a/libfreerdp/codec/av1_videotoolbox.h
++++ b/libfreerdp/codec/av1_videotoolbox.h
+@@ -23,6 +23,21 @@
+ #include <winpr/wtypes.h>
+ #include <winpr/wlog.h>
+ 
++#include <CoreMedia/CoreMedia.h>
++
++/* kCMVideoCodecType_AV1, spelled out for SDKs older than macOS 13 */
++#define AV1_VT_CODEC_TYPE ((CMVideoCodecType)0x61763031) /* 'av01' */
++
++enum
++{
++	OBU_SEQUENCE_HEADER = 1,
++	OBU_TEMPORAL_DELIMITER = 2,
++	OBU_FRAME_HEADER = 3,
++	OBU_TILE_GROUP = 4,
++	OBU_FRAME = 6,
++	OBU_PADDING = 15
++};
++
+ typedef struct S_AV1_VT AV1_VT;
+ 
+ /** A decoded picture: 8 bit planar YUV, valid until the next call on the decoder. */
+@@ -41,6 +56,29 @@ typedef struct
+  * decoder is as it was and keeps the stream. */
+ #define AV1_VT_INVALID (-101)
+ 
++/** What VideoToolbox needs to know of a stream */
++typedef struct
++{
++	CMVideoFormatDescriptionRef description;
++	UINT32 profile;
++	UINT32 level;
++	UINT32 width;
++	UINT32 height;
++	BOOL i444; /**< 4:4:4, else 4:2:0 */
++	BOOL fullRange;
++} AV1_VT_FORMAT;
++
++/** Describe the stream a sequence header starts, @p payload being the header in @p obu.
++ *
++ * @return TRUE and @p format filled, its description to be released by the caller,
++ *         AV1_VT_UNSUPPORTED, AV1_VT_INVALID, or -1 without memory
++ */
++INT32 av1_vt_create_format(wLog* log, const BYTE* obu, size_t obuSize, const BYTE* payload,
++                           size_t payloadSize, AV1_VT_FORMAT* format);
++
++/** Read the number at @p pos and move behind it */
++BOOL av1_vt_leb128(const BYTE* p, size_t size, size_t* pos, UINT64* value);
++
+ /** @return a decoder, or nullptr when this machine has no hardware AV1 decoder. */
+ AV1_VT* av1_vt_new(wLog* log);
+ void av1_vt_free(AV1_VT* vt);
 diff --git a/libfreerdp/codec/h264.c b/libfreerdp/codec/h264.c
-index 4aceecb..e3c022a 100644
+index 4aceecb..7de54be 100644
 --- a/libfreerdp/codec/h264.c
 +++ b/libfreerdp/codec/h264.c
 @@ -303,6 +303,48 @@ static BOOL yuv444_planes_decode(H264_CONTEXT* h264, DWORD DstFormat, BYTE* pDst
@@ -3021,7 +3899,51 @@ index 4aceecb..e3c022a 100644
  		return -1002;
  
  	h264->lastDecode.status = FREERDP_DECODE_PICTURE;
-@@ -1745,6 +1765,9 @@ BOOL h264_context_set_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option, UIN
+@@ -959,7 +979,7 @@ static INT32 h264_subsystem_compress(H264_CONTEXT* h264, const BYTE** pcYUVData,
+ 	WINPR_ASSERT(h264->subsystem->Compress);
+ 
+ 	const INT32 rc = h264->subsystem->Compress(h264, pcYUVData, iStride, ppDstData, pDstSize);
+-	if ((rc <= 0) || h264->hevc || h264->hevc444)
++	if ((rc <= 0) || h264->hevc || h264->hevc444 || h264->av1)
+ 		return rc;
+ 	if (!h264_declare_no_reorder(h264, ppDstData, pDstSize))
+ 		return -1;
+@@ -1561,6 +1581,13 @@ static BOOL h264_context_init(H264_CONTEXT* h264)
+ 		if (!subsystem || !subsystem->Init)
+ 			break;
+ 
++#if defined(WITH_APPLE_VIDEOTOOLBOX)
++		if (h264->av1 && (subsystem != &g_Subsystem_VideoToolbox))
++#else
++		if (h264->av1)
++#endif
++			continue;
++
+ 		if (subsystem->Init(h264))
+ 		{
+ 			h264->subsystem = subsystem;
+@@ -1630,10 +1657,10 @@ BOOL h264_context_reset(H264_CONTEXT* h264, UINT32 width, UINT32 height)
+ 
+ H264_CONTEXT* h264_context_new(BOOL Compressor)
+ {
+-	return h264_context_new_ex(Compressor, FALSE, FALSE);
++	return h264_context_new_ex(Compressor, FALSE, FALSE, FALSE);
+ }
+ 
+-H264_CONTEXT* h264_context_new_ex(BOOL Compressor, BOOL hevc, BOOL hevc444)
++H264_CONTEXT* h264_context_new_ex(BOOL Compressor, BOOL hevc, BOOL hevc444, BOOL av1)
+ {
+ 	H264_CONTEXT* h264 = (H264_CONTEXT*)calloc(1, sizeof(H264_CONTEXT));
+ 	if (!h264)
+@@ -1646,6 +1673,7 @@ H264_CONTEXT* h264_context_new_ex(BOOL Compressor, BOOL hevc, BOOL hevc444)
+ 
+ 	h264->hevc = hevc;
+ 	h264->hevc444 = hevc444;
++	h264->av1 = av1;
+ 	h264->Compressor = Compressor;
+ 	if (Compressor)
+ 	{
+@@ -1745,6 +1773,9 @@ BOOL h264_context_set_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option, UIN
  			h264->hwAccel = (value);
  			IFCALL(h264->subsystem->Uninit, h264);
  			return IFCALLRESULT(TRUE, h264->subsystem->Init, h264);
@@ -3031,7 +3953,7 @@ index 4aceecb..e3c022a 100644
  		case H264_CONTEXT_OPTION_HEVC:
  		{
  			const BOOL hevc = value != 0;
-@@ -1803,6 +1826,8 @@ UINT32 h264_context_get_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option)
+@@ -1803,6 +1834,8 @@ UINT32 h264_context_get_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option)
  			return h264->UsageType;
  		case H264_CONTEXT_OPTION_HW_ACCEL:
  			return h264->hwAccel;
@@ -3040,11 +3962,28 @@ index 4aceecb..e3c022a 100644
  		case H264_CONTEXT_OPTION_HEVC:
  			return h264->hevc ? 1 : 0;
  		case H264_CONTEXT_OPTION_HEVC444:
+@@ -1846,7 +1879,10 @@ static BOOL test_av1(BOOL Compressor, UINT32 flags)
+ 	if (flags == FREERDP_CODEC_AV1_I444)
+ 		profile = 1;
+ 	BOOL decoder = TRUE;
++#if !defined(WITH_APPLE_VIDEOTOOLBOX) || defined(WITH_LIBAOM) || defined(WITH_DAV1D)
++	/* the software decoders take every profile, VideoToolbox alone does not */
+ 	if (Compressor)
++#endif
+ 		decoder = freerdp_av1_context_set_option(av1, FREERDP_AV1_CONTEXT_OPTION_PROFILE, profile);
+ 	freerdp_av1_context_free(av1);
+ 	return decoder;
 diff --git a/libfreerdp/codec/h264.h b/libfreerdp/codec/h264.h
-index d77a90d..1b8f0a9 100644
+index d77a90d..66a9127 100644
 --- a/libfreerdp/codec/h264.h
 +++ b/libfreerdp/codec/h264.h
-@@ -102,6 +102,9 @@ extern "C"
+@@ -97,11 +97,15 @@ extern "C"
+ 
+ 		BOOL hevc;    /**< decode H.265/HEVC instead of H.264 */
+ 		BOOL hevc444; /**< the HEVC stream is 4:4:4, needs a subsystem with SupportsHEVC444 */
++		BOOL av1;     /**< decode AV1 4:2:0 instead of H.264 */
+ 		BOOL yuv444;  /**< set by the subsystem: pYUVData holds a full resolution 4:4:4 picture
+ 		               *   (Y, Cb, Cr) instead of 4:2:0 */
  		BOOL nv12;    /**< set by the subsystem: pYUVData holds a 4:2:0 picture as NV12, Y and
  		               *   one plane of interleaved U/V pairs (pYUVData[2] unused), instead of
  		               *   I420 */
@@ -3054,27 +3993,48 @@ index d77a90d..1b8f0a9 100644
  		FREERDP_DECODE_RESULT lastDecode;
  	};
  
+@@ -155,7 +159,7 @@ extern "C"
+ 	                                    const RECTANGLE_16* regionRects, UINT32 numRegionRects);
+ 
+ 	WINPR_ATTR_MALLOC(h264_context_free, 1)
+-	H264_CONTEXT* h264_context_new_ex(BOOL Compressor, BOOL hevc, BOOL hevc444);
++	H264_CONTEXT* h264_context_new_ex(BOOL Compressor, BOOL hevc, BOOL hevc444, BOOL av1);
+ 
+ 	WINPR_ATTR_NODISCARD
+ 	BOOL avc444_ensure_buffer(H264_CONTEXT* h264, DWORD nDstHeight);
 diff --git a/libfreerdp/codec/h264_videotoolbox.m b/libfreerdp/codec/h264_videotoolbox.m
-index 2907022..49f0636 100644
+index 2907022..8c38dc8 100644
 --- a/libfreerdp/codec/h264_videotoolbox.m
 +++ b/libfreerdp/codec/h264_videotoolbox.m
 @@ -1,6 +1,6 @@
  /**
   * FreeRDP: A Remote Desktop Protocol Implementation
 - * Apple VideoToolbox H.264 decoder and encoder
-+ * Apple VideoToolbox H.264 decoder and encoder, H.265/HEVC 4:2:0 decoder
++ * Apple VideoToolbox H.264 decoder and encoder, H.265/HEVC and AV1 4:2:0 decoder
   *
   * Licensed under the Apache License, Version 2.0 (the "License");
   * you may not use this file except in compliance with the License.
-@@ -46,6 +46,7 @@ typedef struct
+@@ -28,6 +28,9 @@
+ #include <freerdp/log.h>
+ 
+ #include "h264.h"
++#if defined(WITH_GFX_AV1)
++#include "av1_videotoolbox.h"
++#endif
+ 
+ typedef struct
+ {
+@@ -46,7 +49,8 @@ typedef struct
  	BOOL needsIdr;
  	UINT32 ppsId;
  	OSType pixelFormat;
+-	H264_VT_PARAMETER_SET sps[32];
 +	H264_VT_PARAMETER_SET vps; /* HEVC, which only uses sps[0] and pps[0] */
- 	H264_VT_PARAMETER_SET sps[32];
++	H264_VT_PARAMETER_SET sps[32]; /* sps[0]: the sequence header OBU of AV1 */
  	H264_VT_PARAMETER_SET pps[256];
  } H264_CONTEXT_VIDEOTOOLBOX;
-@@ -186,6 +187,29 @@ static BOOL videotoolbox_next_nal(const BYTE *data, size_t size, size_t *offset,
+ 
+@@ -186,6 +190,29 @@ static BOOL videotoolbox_next_nal(const BYTE *data, size_t size, size_t *offset,
  	return TRUE;
  }
  
@@ -3104,7 +4064,7 @@ index 2907022..49f0636 100644
  WINPR_ATTR_NODISCARD
  static BOOL videotoolbox_save_parameter(H264_CONTEXT_VIDEOTOOLBOX *sys, const BYTE *nal,
                                          size_t length)
-@@ -216,18 +240,83 @@ static BOOL videotoolbox_save_parameter(H264_CONTEXT_VIDEOTOOLBOX *sys, const BY
+@@ -216,20 +243,214 @@ static BOOL videotoolbox_save_parameter(H264_CONTEXT_VIDEOTOOLBOX *sys, const BY
  			return FALSE;
  		parameter = &sys->pps[id];
  	}
@@ -3112,14 +4072,6 @@ index 2907022..49f0636 100644
 -		return TRUE;
 -	BYTE *copy = malloc(length);
 -	if (!copy)
--		return FALSE;
--	memcpy(copy, nal, length);
--	free(parameter->data);
--	parameter->data = copy;
--	parameter->size = length;
--	parameter->spsId = spsId;
--	sys->parametersChanged = TRUE;
--	return TRUE;
 +	return videotoolbox_store_parameter(sys, parameter, nal, length, spsId);
 +}
 +
@@ -3196,11 +4148,148 @@ index 2907022..49f0636 100644
 +static const char *videotoolbox_codec_name(const H264_CONTEXT *h264)
 +{
 +	WINPR_ASSERT(h264);
++	if (h264->av1)
++		return "AV1";
 +	return h264->hevc ? "HEVC" : "H.264";
++}
++
++#if defined(WITH_GFX_AV1)
++typedef struct
++{
++	const BYTE *data;
++	size_t size;
++	const BYTE *payload;
++	size_t payloadSize;
++	UINT32 type;
++} H264_VT_OBU;
++
++/* An AV1 stream in RDP is in the low overhead format: every OBU carries its size. */
++WINPR_ATTR_NODISCARD
++static BOOL videotoolbox_next_obu(const BYTE *data, size_t size, size_t *offset, H264_VT_OBU *obu)
++{
++	WINPR_ASSERT(data);
++	WINPR_ASSERT(offset);
++	WINPR_ASSERT(obu);
++
++	size_t pos = *offset;
++	if (pos >= size)
+ 		return FALSE;
+-	memcpy(copy, nal, length);
+-	free(parameter->data);
+-	parameter->data = copy;
+-	parameter->size = length;
+-	parameter->spsId = spsId;
+-	sys->parametersChanged = TRUE;
++	const BYTE header = data[pos++];
++	if (((header & 0x80) != 0) || ((header & 0x02) == 0)) /* obu_has_size_field */
++		return FALSE;
++	if ((header & 0x04) != 0) /* obu_extension_flag */
++		pos++;
++	UINT64 length = 0;
++	if (!av1_vt_leb128(data, size, &pos, &length) || (length > size - pos))
++		return FALSE;
++	obu->data = &data[*offset];
++	obu->payload = &data[pos];
++	obu->payloadSize = (size_t)length;
++	obu->type = (header >> 3) & 0x0F;
++	*offset = pos + obu->payloadSize;
++	obu->size = (size_t)(&data[*offset] - obu->data);
++	return TRUE;
++}
++
++/* ISO BMFF binding for AV1, 2.4: these do not belong into a sample */
++WINPR_ATTR_NODISCARD
++static BOOL videotoolbox_obu_in_sample(const H264_VT_OBU *obu)
++{
++	WINPR_ASSERT(obu);
++	return (obu->type != OBU_TEMPORAL_DELIMITER) && (obu->type != OBU_PADDING);
++}
++
++/* Check a temporal unit and take its sequence header. *frame is set if it has a picture, *key if
++ * decoding can start with it. */
++WINPR_ATTR_NODISCARD
++static BOOL videotoolbox_scan_av1(H264_CONTEXT_VIDEOTOOLBOX *sys, const BYTE *data, size_t size,
++                                  size_t *sampleSize, BOOL *frame, BOOL *key)
++{
++	WINPR_ASSERT(sys);
++	WINPR_ASSERT(sampleSize);
++	WINPR_ASSERT(frame);
++	WINPR_ASSERT(key);
++
++	size_t offset = 0;
++	while (offset < size)
++	{
++		H264_VT_OBU obu = WINPR_C_ARRAY_INIT;
++		if (!videotoolbox_next_obu(data, size, &offset, &obu))
++			return FALSE;
++		if (videotoolbox_obu_in_sample(&obu))
++			*sampleSize += obu.size;
++		if (obu.type == OBU_SEQUENCE_HEADER)
++		{
++			if (!videotoolbox_store_parameter(sys, &sys->sps[0], obu.data, obu.size, 0))
++				return FALSE;
++		}
++		else if ((obu.type == OBU_FRAME) || (obu.type == OBU_FRAME_HEADER))
++		{
++			if (obu.payloadSize == 0)
++				return FALSE;
++			/* show_existing_frame and frame_type, which is 0 for a key frame */
++			if (!*frame)
++				*key = (obu.payload[0] & 0xE0) == 0;
++			*frame = TRUE;
++		}
++	}
+ 	return TRUE;
  }
  
++WINPR_ATTR_NODISCARD
++static size_t videotoolbox_write_av1(const BYTE *data, size_t size, char *sample)
++{
++	WINPR_ASSERT(sample);
++
++	size_t offset = 0;
++	size_t written = 0;
++	H264_VT_OBU obu = WINPR_C_ARRAY_INIT;
++	while (videotoolbox_next_obu(data, size, &offset, &obu))
++	{
++		if (!videotoolbox_obu_in_sample(&obu))
++			continue;
++		memcpy(&sample[written], obu.data, obu.size);
++		written += obu.size;
++	}
++	return written;
++}
++
++WINPR_ATTR_NODISCARD
++static CMVideoFormatDescriptionRef videotoolbox_av1_format(H264_CONTEXT *h264)
++{
++	WINPR_ASSERT(h264);
++
++	H264_CONTEXT_VIDEOTOOLBOX *sys = h264->pSystemData;
++	WINPR_ASSERT(sys);
++
++	const H264_VT_PARAMETER_SET *header = &sys->sps[0];
++	size_t offset = 0;
++	H264_VT_OBU obu = WINPR_C_ARRAY_INIT;
++	AV1_VT_FORMAT format = WINPR_C_ARRAY_INIT;
++	if (!header->data || !videotoolbox_next_obu(header->data, header->size, &offset, &obu) ||
++	    (av1_vt_create_format(h264->log, obu.data, obu.size, obu.payload, obu.payloadSize,
++	                          &format) != TRUE))
++		return nullptr;
++	if (format.i444)
++	{
++		WLog_Print(h264->log, WLOG_WARN, "AV1 4:4:4 is not supported");
++		CFRelease(format.description);
++		return nullptr;
++	}
++	return format.description;
++}
++#endif
++
  static void videotoolbox_release_image(H264_CONTEXT *h264)
-@@ -245,6 +334,7 @@ static void videotoolbox_release_image(H264_CONTEXT *h264)
+ {
+ 	WINPR_ASSERT(h264);
+@@ -245,6 +466,7 @@ static void videotoolbox_release_image(H264_CONTEXT *h264)
  		sys->image = nullptr;
  	}
  	sys->imageLocked = FALSE;
@@ -3208,9 +4297,12 @@ index 2907022..49f0636 100644
  	h264_clear_decoded(h264);
  }
  
-@@ -301,15 +391,29 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+@@ -299,17 +521,40 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+ 		return TRUE;
+ 	const H264_VT_PARAMETER_SET *pps = &sys->pps[ppsId];
  	const H264_VT_PARAMETER_SET *sps = &sys->sps[pps->spsId];
- 	if (!pps->data || !sps->data)
+-	if (!pps->data || !sps->data)
++	if (!h264->av1 && (!pps->data || !sps->data))
  		return FALSE;
 -	const BYTE *parameters[] = { sps->data, pps->data };
 -	const size_t lengths[] = { sps->size, pps->size };
@@ -3218,7 +4310,16 @@ index 2907022..49f0636 100644
 -	OSStatus status = CMVideoFormatDescriptionCreateFromH264ParameterSets(
 -	    kCFAllocatorDefault, ARRAYSIZE(parameters), parameters, lengths, 4, &format);
 +	OSStatus status = noErr;
-+	if (h264->hevc)
++#if defined(WITH_GFX_AV1)
++	if (h264->av1)
++	{
++		format = videotoolbox_av1_format(h264);
++		if (!format)
++			return FALSE;
++	}
++	else
++#endif
++	    if (h264->hevc)
 +	{
 +		if (!sys->vps.data)
 +			return FALSE;
@@ -3243,7 +4344,7 @@ index 2907022..49f0636 100644
  		free(str);
  		return FALSE;
  	}
-@@ -318,8 +422,11 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+@@ -318,8 +563,11 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
  	const BOOL fullRange =
  	    CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_FullRangeVideo) ==
  	    kCFBooleanTrue;
@@ -3257,7 +4358,7 @@ index 2907022..49f0636 100644
  	if (sys->session && (sys->pixelFormat == pixelFormat) &&
  	    VTDecompressionSessionCanAcceptFormatDescription(sys->session, format))
  	{
-@@ -332,17 +439,27 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+@@ -332,17 +580,27 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
  
  	videotoolbox_destroy_session(h264);
  	CFNumberRef pixel = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixelFormat);
@@ -3289,7 +4390,7 @@ index 2907022..49f0636 100644
  	if (!attributes)
  	{
  		CFRelease(format);
-@@ -357,7 +474,8 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+@@ -357,7 +615,8 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
  	if (status != noErr)
  	{
  		char *str = osstatus2str(status);
@@ -3299,7 +4400,7 @@ index 2907022..49f0636 100644
  		free(str);
  		CFRelease(format);
  		return FALSE;
-@@ -377,8 +495,8 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+@@ -377,8 +636,8 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
  		if (status == noErr)
  		{
  			h264->hwAccel = (hardware == kCFBooleanTrue);
@@ -3310,7 +4411,7 @@ index 2907022..49f0636 100644
  		}
  		if (hardware)
  			CFRelease(hardware);
-@@ -399,32 +517,42 @@ static BOOL videotoolbox_map_image(H264_CONTEXT *h264)
+@@ -399,32 +658,42 @@ static BOOL videotoolbox_map_image(H264_CONTEXT *h264)
  
  	const size_t width = CVPixelBufferGetWidth(image);
  	const size_t height = CVPixelBufferGetHeight(image);
@@ -3360,7 +4461,7 @@ index 2907022..49f0636 100644
  	return TRUE;
  }
  
-@@ -446,7 +574,9 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+@@ -446,23 +715,48 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
  	size_t offset = 0;
  	UINT32 ppsId = UINT32_MAX;
  	BOOL idr = FALSE;
@@ -3370,8 +4471,20 @@ index 2907022..49f0636 100644
 +		videotoolbox_release_image(h264);
  	if (size == 0)
  		return 0;
++#if defined(WITH_GFX_AV1)
++	if (h264->av1)
++	{
++		BOOL frame = FALSE;
++		if (!videotoolbox_scan_av1(sys, data, size, &sampleSize, &frame, &idr))
++			goto fail;
++		if (frame)
++			ppsId = 0;
++		offset = size;
++	}
++#endif
  	while (offset < size)
-@@ -455,14 +585,26 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+ 	{
+ 		const BYTE *nal = nullptr;
  		size_t length = 0;
  		if (!videotoolbox_next_nal(data, size, &offset, &nal, &length))
  			goto fail;
@@ -3402,7 +4515,7 @@ index 2907022..49f0636 100644
  		{
  			H264_VT_BITS bits = { .data = nal + 1, .size = length - 1 };
  			UINT32 value = 0;
-@@ -470,15 +612,12 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+@@ -470,15 +764,12 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
  			if (!videotoolbox_read_ue(&bits, &value) || !videotoolbox_read_ue(&bits, &value) ||
  			    !videotoolbox_read_ue(&bits, &slicePps) || (slicePps >= ARRAYSIZE(sys->pps)))
  				goto fail;
@@ -3421,7 +4534,7 @@ index 2907022..49f0636 100644
  		if ((length > UINT32_MAX - 4) || (sampleSize > UINT32_MAX - length - 4))
  			goto fail;
  		sampleSize += length + 4;
-@@ -490,7 +629,8 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+@@ -490,7 +781,8 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
  		goto fail;
  	if (sys->needsIdr && !idr)
  	{
@@ -3431,7 +4544,20 @@ index 2907022..49f0636 100644
  		goto fail;
  	}
  	OSStatus status = CMBlockBufferCreateWithMemoryBlock(
-@@ -510,8 +650,8 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+@@ -504,14 +796,21 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+ 		goto fail;
+ 	offset = 0;
+ 	size_t written = 0;
++#if defined(WITH_GFX_AV1)
++	if (h264->av1)
++	{
++		written = videotoolbox_write_av1(data, size, bytes);
++		offset = size;
++	}
++#endif
+ 	while (offset < size)
+ 	{
+ 		const BYTE *nal = nullptr;
  		size_t length = 0;
  		if (!videotoolbox_next_nal(data, size, &offset, &nal, &length))
  			goto fail;
@@ -3442,7 +4568,7 @@ index 2907022..49f0636 100644
  			continue;
  		bytes[written++] = (char)((length >> 24) & 0xFF);
  		bytes[written++] = (char)((length >> 16) & 0xFF);
-@@ -534,12 +674,13 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+@@ -534,12 +833,13 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
  		char *str1 = osstatus2str(status);
  		char *str2 = osstatus2str(output.status);
  		WLog_Print(h264->log, WLOG_WARN,
@@ -3458,7 +4584,7 @@ index 2907022..49f0636 100644
  	sys->image = output.image;
  	output.image = nullptr;
  	if (!videotoolbox_map_image(h264))
-@@ -557,7 +698,8 @@ fail:
+@@ -557,7 +857,8 @@ fail:
  	{
  		/* A skipped/dropped reference picture makes subsequent P pictures unsafe. Keep
  		 * cached parameter sets, but require an IDR rather than displaying stale pixels. */
@@ -3468,7 +4594,7 @@ index 2907022..49f0636 100644
  		videotoolbox_destroy_session(h264);
  	}
  	return result;
-@@ -1166,6 +1308,7 @@ static void videotoolbox_uninit(H264_CONTEXT *h264)
+@@ -1166,6 +1467,7 @@ static void videotoolbox_uninit(H264_CONTEXT *h264)
  		return;
  	videotoolbox_release_image(h264);
  	videotoolbox_destroy_session(h264);
@@ -3476,7 +4602,7 @@ index 2907022..49f0636 100644
  	for (size_t x = 0; x < ARRAYSIZE(sys->sps); x++)
  		free(sys->sps[x].data);
  	for (size_t x = 0; x < ARRAYSIZE(sys->pps); x++)
-@@ -1179,7 +1322,11 @@ static BOOL videotoolbox_init(H264_CONTEXT *h264)
+@@ -1179,7 +1481,19 @@ static BOOL videotoolbox_init(H264_CONTEXT *h264)
  {
  	WINPR_ASSERT(h264);
  
@@ -3485,11 +4611,19 @@ index 2907022..49f0636 100644
 +	 * desktop. */
 +	if (h264->hevc444)
 +		return FALSE;
++	/* The same goes for AV1, which Apple has no software decoder for. */
++#if defined(WITH_GFX_AV1)
++	if (h264->av1 && (h264->Compressor || !VTIsHardwareDecodeSupported(AV1_VT_CODEC_TYPE)))
++		return FALSE;
++#else
++	if (h264->av1)
++		return FALSE;
++#endif
 +	if (h264->hevc && (h264->Compressor || !VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)))
  		return FALSE;
  
  	if (h264->Compressor)
-@@ -1191,7 +1338,7 @@ static BOOL videotoolbox_init(H264_CONTEXT *h264)
+@@ -1191,7 +1505,7 @@ static BOOL videotoolbox_init(H264_CONTEXT *h264)
  	sys->needsIdr = TRUE;
  	h264->pSystemData = sys;
  	h264->hwAccel = FALSE;
@@ -3499,7 +4633,7 @@ index 2907022..49f0636 100644
  }
  
 diff --git a/libfreerdp/codec/hevc.c b/libfreerdp/codec/hevc.c
-index e77139a..a72d8b7 100644
+index e77139a..850dff4 100644
 --- a/libfreerdp/codec/hevc.c
 +++ b/libfreerdp/codec/hevc.c
 @@ -47,6 +47,8 @@ static H264_CONTEXT_OPTION hevc2h264option(FREERDP_HEVC_CONTEXT_OPTION option)
@@ -3537,8 +4671,17 @@ index e77139a..a72d8b7 100644
  BOOL freerdp_hevc_context_reset(FREERDP_HEVC_CONTEXT* hevc, UINT32 width, UINT32 height)
  {
  	WINPR_ASSERT(hevc);
+@@ -177,7 +198,7 @@ FREERDP_HEVC_CONTEXT* freerdp_hevc_context_new(BOOL Compressor)
+ 	ctx->log = WLog_Get(TAG);
+ 	/* 4:2:0 (FREERDP_HEVC_CONTEXT_OPTION_PROFILE 0) until the caller asks for 4:4:4: every HEVC
+ 	 * subsystem does 4:2:0, not every one does 4:4:4 */
+-	ctx->context = h264_context_new_ex(Compressor, TRUE, FALSE);
++	ctx->context = h264_context_new_ex(Compressor, TRUE, FALSE, FALSE);
+ 	if (!ctx->context)
+ 		goto fail;
+ 	return ctx;
 diff --git a/libfreerdp/gdi/gfx.c b/libfreerdp/gdi/gfx.c
-index e15e19e..72cfc3a 100644
+index e15e19e..12afa68 100644
 --- a/libfreerdp/gdi/gfx.c
 +++ b/libfreerdp/gdi/gfx.c
 @@ -56,6 +56,10 @@ static void gdi_report_decode(RdpgfxClientContext* context, UINT32 codecId, UINT
@@ -3552,7 +4695,7 @@ index e15e19e..72cfc3a 100644
  #endif
  	if (valid)
  		IFCALL(context->DecodeResult, context, WINPR_ASSERTING_INT_CAST(UINT16, codecId), &result,
-@@ -133,6 +137,141 @@ static BOOL gdi_surface_invalidate_rect(gdiGfxSurface* surface, const RECTANGLE_
+@@ -133,6 +137,151 @@ static BOOL gdi_surface_invalidate_rect(gdiGfxSurface* surface, const RECTANGLE_
  	return region16_union_rect(region, region, &extents);
  }
  
@@ -3564,6 +4707,10 @@ index e15e19e..72cfc3a 100644
 +#if defined(WITH_GFX_AZURE)
 +	if (surface->pictureCodec == RDPGFX_CODECID_HEVC420)
 +		return freerdp_hevc_context_get_picture(surface->hevc);
++#endif
++#if defined(WITH_GFX_AV1)
++	if (surface->pictureCodec == RDPGFX_CODECID_AV1)
++		return freerdp_av1_context_get_picture(surface->av1);
 +#endif
 +	return h264_context_get_picture(surface->h264);
 +}
@@ -3579,6 +4726,12 @@ index e15e19e..72cfc3a 100644
 +	if (surface->pictureCodec == RDPGFX_CODECID_HEVC420)
 +		rc = freerdp_hevc_context_convert_picture(surface->hevc, surface->data, surface->format,
 +		                                          surface->scanline, rects, numRects);
++	else
++#endif
++#if defined(WITH_GFX_AV1)
++	    if (surface->pictureCodec == RDPGFX_CODECID_AV1)
++		rc = freerdp_av1_context_convert_picture(surface->av1, surface->data, surface->format,
++		                                         surface->scanline, rects, numRects);
 +	else
 +#endif
 +		rc = h264_context_convert_picture(surface->h264, surface->data, surface->format,
@@ -3694,7 +4847,7 @@ index e15e19e..72cfc3a 100644
  WINPR_ATTR_NODISCARD
  static DWORD gfx_align_scanline(DWORD widthInBytes, DWORD alignment)
  {
-@@ -176,6 +315,9 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
+@@ -176,6 +325,9 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
  
  	WLog_DBG(TAG, "new size: %" PRIu32 "x%" PRIu32, DesktopWidth, DesktopHeight);
  
@@ -3704,7 +4857,7 @@ index e15e19e..72cfc3a 100644
  	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, DesktopWidth))
  		goto fail;
  	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, DesktopHeight))
-@@ -212,6 +354,7 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
+@@ -212,6 +364,7 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
  
  		memset(surface->data, 0xFF, (size_t)surface->scanline * surface->height);
  		region16_clear(&surface->invalidRegion);
@@ -3712,7 +4865,7 @@ index e15e19e..72cfc3a 100644
  	}
  
  	free(pSurfaceIds);
-@@ -345,6 +488,21 @@ fail:
+@@ -345,6 +498,21 @@ fail:
  	return rc;
  }
  
@@ -3734,7 +4887,60 @@ index e15e19e..72cfc3a 100644
  WINPR_ATTR_NODISCARD
  static UINT gdi_WindowUpdate(RdpgfxClientContext* context, gdiGfxSurface* surface)
  {
-@@ -904,6 +1062,10 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -554,6 +722,13 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+ 			return ERROR_NOT_ENOUGH_MEMORY;
+ 		}
+ 
++#if defined(WITH_GFX_H264)
++		/* not every AV1 decoder can: the option then stays 0 */
++		if (context->VideoPicture)
++			(void)freerdp_av1_context_set_option(surface->av1,
++			                                     FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE, TRUE);
++#endif
++
+ 		if (!freerdp_av1_context_reset(surface->av1, surface->width, surface->height))
+ 			return ERROR_INTERNAL_ERROR;
+ 	}
+@@ -571,7 +746,12 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+ 
+ 	meta = &(bs->meta);
+ 	const UINT64 startNS = winpr_GetTickCount64NS();
+-	rc = freerdp_av1_decompress(surface->av1, bs->data, bs->length, surface->data, surface->format,
++	const BOOL direct =
++	    (context->VideoPicture != nullptr) &&
++	    (freerdp_av1_context_get_option(surface->av1, FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE) != 0);
++	surface->pictureCodec = cmd->codecId;
++	rc = freerdp_av1_decompress(surface->av1, bs->data, bs->length,
++	                            direct ? nullptr : surface->data, surface->format,
+ 	                            surface->scanline, surface->width, surface->height,
+ 	                            meta->regionRects, meta->numRegionRects);
+ 
+@@ -583,10 +763,22 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+ 		return CHANNEL_RC_OK;
+ 	}
+ 
+-	for (UINT32 i = 0; i < meta->numRegionRects; i++)
++#if defined(WITH_GFX_H264)
++	if (direct)
+ 	{
+-		if (!gdi_surface_invalidate_rect(surface, &(meta->regionRects[i])))
++		FREERDP_DECODE_RESULT result = WINPR_C_ARRAY_INIT;
++		if (!freerdp_av1_context_get_last_decode(surface->av1, &result))
+ 			goto fail;
++		gdi_surface_picture_update(context, surface, &result, meta);
++	}
++	else
++#endif
++	{
++		for (UINT32 i = 0; i < meta->numRegionRects; i++)
++		{
++			if (!gdi_surface_invalidate_rect(surface, &(meta->regionRects[i])))
++				goto fail;
++		}
+ 	}
+ 
+ 	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
+@@ -904,6 +1096,10 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
  		                                                               FreeRDP_SoftwareGdi) == 0))
  			return ERROR_INTERNAL_ERROR;
  
@@ -3745,7 +4951,7 @@ index e15e19e..72cfc3a 100644
  		if (!h264_context_reset(surface->h264, surface->width, surface->height))
  			return ERROR_INTERNAL_ERROR;
  	}
-@@ -921,9 +1083,11 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -921,9 +1117,11 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
  
  	meta = &(bs->meta);
  	const UINT64 startNS = winpr_GetTickCount64NS();
@@ -3760,7 +4966,7 @@ index e15e19e..72cfc3a 100644
  
  	gdi_report_decode(context, cmd->codecId, startNS, surface);
  
-@@ -933,10 +1097,20 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -933,10 +1131,20 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
  		return CHANNEL_RC_OK;
  	}
  
@@ -3783,7 +4989,7 @@ index e15e19e..72cfc3a 100644
  	}
  
  	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
-@@ -991,6 +1165,10 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -991,6 +1199,10 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
  		                                         gdi->context->settings, FreeRDP_SoftwareGdi) == 0))
  			return ERROR_INTERNAL_ERROR;
  
@@ -3794,7 +5000,7 @@ index e15e19e..72cfc3a 100644
  		if (!freerdp_hevc_context_reset(surface->hevc, surface->width, surface->height))
  			return ERROR_INTERNAL_ERROR;
  	}
-@@ -1023,9 +1201,16 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -1023,9 +1235,16 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
  		return ERROR_INTERNAL_ERROR;
  
  	const RDPGFX_H264_METABLOCK* meta = &(bs->meta);
@@ -3813,7 +5019,7 @@ index e15e19e..72cfc3a 100644
  
  	if (rc < 0)
  	{
-@@ -1033,10 +1218,20 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -1033,10 +1252,20 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
  		return CHANNEL_RC_OK;
  	}
  
@@ -3836,7 +5042,7 @@ index e15e19e..72cfc3a 100644
  	}
  
  	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
-@@ -1489,6 +1684,23 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
+@@ -1489,6 +1718,23 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
  	dump_cmd(cmd, gdi->frameId);
  #endif
  
@@ -3860,7 +5066,7 @@ index e15e19e..72cfc3a 100644
  	switch (codecId)
  	{
  		case RDPGFX_CODECID_UNCOMPRESSED:
-@@ -1671,6 +1883,7 @@ static UINT gdi_CreateSurface(RdpgfxClientContext* context,
+@@ -1671,6 +1917,7 @@ static UINT gdi_CreateSurface(RdpgfxClientContext* context,
  	for (UINT64 y = 0; y < surface->height; y++)
  		memset(&surface->data[surface->scanline * y], 0xFF, surface->scanline);
  	region16_init(&surface->invalidRegion);
@@ -3868,7 +5074,7 @@ index e15e19e..72cfc3a 100644
  
  	WINPR_ASSERT(context->SetSurfaceData);
  	rc = context->SetSurfaceData(context, surface->surfaceId, (void*)surface);
-@@ -1703,6 +1916,8 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
+@@ -1703,6 +1950,8 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
  			rc = IFCALLRESULT(CHANNEL_RC_OK, context->UnmapWindowForSurface, context,
  			                  surface->windowId);
  
@@ -3877,7 +5083,7 @@ index e15e19e..72cfc3a 100644
  #ifdef WITH_GFX_H264
  		h264_context_free(surface->h264);
  #if defined(WITH_GFX_AZURE)
-@@ -1716,6 +1931,7 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
+@@ -1716,6 +1965,7 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
  		freerdp_av2_context_free(surface->av2);
  #endif
  		region16_uninit(&surface->invalidRegion);
@@ -3885,7 +5091,7 @@ index e15e19e..72cfc3a 100644
  		codecs = surface->codecs;
  		winpr_aligned_free(surface->data);
  		free(surface);
-@@ -1778,6 +1994,8 @@ static UINT gdi_SolidFill(RdpgfxClientContext* context, const RDPGFX_SOLID_FILL_
+@@ -1778,6 +2028,8 @@ static UINT gdi_SolidFill(RdpgfxClientContext* context, const RDPGFX_SOLID_FILL_
  	if (!surface)
  		goto fail;
  
@@ -3894,7 +5100,7 @@ index e15e19e..72cfc3a 100644
  	{
  		const BYTE b = solidFill->fillPixel.B;
  		const BYTE g = solidFill->fillPixel.G;
-@@ -1854,6 +2072,9 @@ static UINT gdi_SurfaceToSurface(RdpgfxClientContext* context,
+@@ -1854,6 +2106,9 @@ static UINT gdi_SurfaceToSurface(RdpgfxClientContext* context,
  	if (!surfaceSrc || !surfaceDst)
  		goto fail;
  
@@ -3904,7 +5110,7 @@ index e15e19e..72cfc3a 100644
  	if (!is_rect_valid(rectSrc, surfaceSrc->width, surfaceSrc->height))
  		goto fail;
  
-@@ -1956,6 +2177,8 @@ static UINT gdi_SurfaceToCache(RdpgfxClientContext* context,
+@@ -1956,6 +2211,8 @@ static UINT gdi_SurfaceToCache(RdpgfxClientContext* context,
  	if (!surface)
  		goto fail;
  
@@ -3913,7 +5119,7 @@ index e15e19e..72cfc3a 100644
  	if (!is_rect_valid(rect, surface->width, surface->height))
  		goto fail;
  
-@@ -1988,7 +2211,10 @@ fail:
+@@ -1988,7 +2245,10 @@ fail:
  	if (rc != CHANNEL_RC_OK)
  		gdi_GfxCacheEntryFree(cacheEntry);
  	LeaveCriticalSection(&context->mux);
@@ -3925,7 +5131,7 @@ index e15e19e..72cfc3a 100644
  }
  
  /**
-@@ -2017,6 +2243,8 @@ static UINT gdi_CacheToSurface(RdpgfxClientContext* context,
+@@ -2017,6 +2277,8 @@ static UINT gdi_CacheToSurface(RdpgfxClientContext* context,
  	if (!surface || !cacheEntry)
  		goto fail;
  
@@ -3934,7 +5140,7 @@ index e15e19e..72cfc3a 100644
  	for (UINT16 index = 0; index < cacheToSurface->destPtsCount; index++)
  	{
  		const RDPGFX_POINT16* destPt = &cacheToSurface->destPts[index];
-@@ -2229,6 +2457,7 @@ static UINT gdi_MapSurfaceToOutput(RdpgfxClientContext* context,
+@@ -2229,6 +2491,7 @@ static UINT gdi_MapSurfaceToOutput(RdpgfxClientContext* context,
  		goto fail;
  	}
  
@@ -3942,7 +5148,7 @@ index e15e19e..72cfc3a 100644
  	surface->outputMapped = TRUE;
  	surface->outputOriginX = surfaceToOutput->outputOriginX;
  	surface->outputOriginY = surfaceToOutput->outputOriginY;
-@@ -2262,6 +2491,7 @@ gdi_MapSurfaceToScaledOutput(RdpgfxClientContext* context,
+@@ -2262,6 +2525,7 @@ gdi_MapSurfaceToScaledOutput(RdpgfxClientContext* context,
  		goto fail;
  	}
  

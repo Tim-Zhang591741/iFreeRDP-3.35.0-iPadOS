@@ -183,11 +183,14 @@ grep "GameController.framework/GameController" <<<"${ALL_OTOOL}" >/dev/null \
 pass "Apple hardware frameworks linked: VideoToolbox, CoreMedia, CoreVideo, Metal, UIKit, GameController"
 
 FREERDP_BIN="${STAGE_APP}/Frameworks/freerdp3.framework/freerdp3"
+CLIENT_BIN="${STAGE_APP}/Frameworks/freerdp-client3.framework/freerdp-client3"
 AVCODEC_BIN="${STAGE_APP}/Frameworks/avcodec.framework/avcodec"
 
 nm -gU "${FREERDP_BIN}" | grep "_avc420_decompress" >/dev/null || fail "_avc420_decompress missing from freerdp3"
 nm -gU "${FREERDP_BIN}" | grep "_avc444_decompress" >/dev/null || fail "_avc444_decompress missing from freerdp3"
 nm -gU "${FREERDP_BIN}" | grep "_freerdp_hevc_context_get_picture" >/dev/null || fail "HEVC decoder missing from freerdp3"
+strings "${FREERDP_BIN}" | grep "AV1 sequence header too short" >/dev/null || fail "AV1 VideoToolbox decoder missing from freerdp3"
+strings "${CLIENT_BIN}" | grep "Microphone access denied by user" >/dev/null || fail "Microphone input missing from freerdp-client3"
 strings "${FREERDP_BIN}" | grep "VideoToolbox" >/dev/null || fail "VideoToolbox H.264 subsystem missing from freerdp3"
 strings "${FREERDP_BIN}" | grep "libavcodec" >/dev/null || fail "FFmpeg libavcodec H.264 subsystem missing from freerdp3"
 strings "${AVCODEC_BIN}" | grep "h264" >/dev/null || fail "H.264 decoder missing from embedded FFmpeg avcodec"
