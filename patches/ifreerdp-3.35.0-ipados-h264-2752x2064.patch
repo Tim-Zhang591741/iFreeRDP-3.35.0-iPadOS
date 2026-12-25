@@ -255,15 +255,17 @@ index ed1cc51..38ac1bd 100644
  		if ((capsSet.flags & RDPGFX_CAPS_FLAG_HEVC_ENABLE) != 0)
  		{
 diff --git a/client/iOS/CMakeLists.txt b/client/iOS/CMakeLists.txt
-index 0e90f9d..cfb0644 100644
+index 0e90f9d..3f2d895 100644
 --- a/client/iOS/CMakeLists.txt
 +++ b/client/iOS/CMakeLists.txt
-@@ -137,6 +137,12 @@ set(SRCS
+@@ -137,6 +137,14 @@ set(SRCS
      main.m
      Misc/Reachability.h
      Misc/Reachability.m
 +    Misc/EdgePlacement.c
 +    Misc/EdgePlacement.h
++    Misc/PointerComparison.c
++    Misc/PointerComparison.h
 +    Misc/PointerTracking.c
 +    Misc/PointerTracking.h
 +    Misc/ScrollPrediction.c
@@ -271,7 +273,7 @@ index 0e90f9d..cfb0644 100644
      Misc/SFHFKeychainUtils.h
      Misc/SFHFKeychainUtils.m
      Misc/TSXTypes.h
-@@ -176,8 +182,8 @@ set(SRCS
+@@ -176,8 +184,8 @@ set(SRCS
      Views/RDPKeyboardToolbarView.m
      Views/RDPOverlayStyle.h
      Views/RDPOverlayStyle.m
@@ -282,7 +284,7 @@ index 0e90f9d..cfb0644 100644
      Views/RDPSessionView.h
      Views/RDPSessionView.m
      Views/SessionTableCell.h
-@@ -251,6 +257,9 @@ source_group(
+@@ -251,6 +259,9 @@ source_group(
  # import libraries
  find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
  find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
@@ -292,7 +294,7 @@ index 0e90f9d..cfb0644 100644
  find_library(SECURITY_FRAMEWORK Security REQUIRED)
  find_library(UIKIT_FRAMEWORK UIKit REQUIRED)
  find_library(SYSTEMCONFIGURATION_FRAMEWORK SystemConfiguration REQUIRED)
-@@ -262,6 +271,9 @@ find_library(GAMECONTROLLER_FRAMEWORK GameController REQUIRED)
+@@ -262,6 +273,9 @@ find_library(GAMECONTROLLER_FRAMEWORK GameController REQUIRED)
  set(EXTRA_LIBS
      ${FOUNDATION_FRAMEWORK}
      ${COREGRAPHICS_FRAMEWORK}
@@ -302,6 +304,15 @@ index 0e90f9d..cfb0644 100644
      ${METAL_FRAMEWORK}
      ${QUARTZCORE_FRAMEWORK}
      ${SECURITY_FRAMEWORK}
+@@ -337,7 +351,7 @@ set_target_properties(
+              MACOSX_BUNDLE_BUNDLE_NAME ${PROJECT_NAME}
+              MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+              MACOSX_BUNDLE_COPYRIGHT "Copyright 2013-${VERSION_YEAR}. All Rights Reserved."
+-             MACOSX_BUNDLE_GUI_IDENTIFIER "com.freerdp.ifreerdp"
++             MACOSX_BUNDLE_GUI_IDENTIFIER "com.freerdp.ifreerdp.upstreamtest"
+              MACOSX_BUNDLE_ICON_FILE "FreeRDP_OSX.icns"
+              MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/iFreeRDP.plist.in
+              MACOSX_BUNDLE_INFO_STRING "iFreeRDP"
 diff --git a/client/iOS/Controllers/AdvancedBookmarkEditorController.m b/client/iOS/Controllers/AdvancedBookmarkEditorController.m
 index 1df4fea..b718290 100644
 --- a/client/iOS/Controllers/AdvancedBookmarkEditorController.m
@@ -479,7 +490,7 @@ index dd9cff2..6066ca1 100644
  
  - (id)initWithNibName:(NSString *)nibNameOrNil
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index e16ddee..530df91 100644
+index e16ddee..921e210 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
 @@ -10,20 +10,29 @@
@@ -611,7 +622,7 @@ index e16ddee..530df91 100644
 +	// pass-through HUD overlay (hidden by default so original UI is untouched)
 +	_stats_hud_label = [[RDPStatsHudLabel alloc] initWithFrame:CGRectZero];
 +	[_stats_hud_label setUserInteractionEnabled:NO];
-+	[_stats_hud_label setNumberOfLines:7];
++	[_stats_hud_label setNumberOfLines:0];
 +	[_stats_hud_label setFont:[UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightMedium]];
 +	[_stats_hud_label setTextColor:[UIColor whiteColor]];
 +	[_stats_hud_label setBackgroundColor:[UIColor colorWithWhite:0.08 alpha:0.78]];
@@ -1391,7 +1402,7 @@ index e16ddee..530df91 100644
  }
  
  - (BOOL)isKeyboardActive
-@@ -1718,4 +2039,79 @@
+@@ -1718,4 +2039,82 @@
  	                                         : (IsPad() ? 320.0 : 290.0);
  }
  
@@ -1416,7 +1427,7 @@ index e16ddee..530df91 100644
 +
 +	const CGFloat maxWidth =
 +	    MAX(220.0, [[self view] bounds].size.width - safe.left - safe.right - (margin * 2.0));
-+	CGSize fitted = [_stats_hud_label sizeThatFits:CGSizeMake(maxWidth, 140.0)];
++	CGSize fitted = [_stats_hud_label sizeThatFits:CGSizeMake(maxWidth, 400.0)];
 +	const CGFloat boxW = MIN(maxWidth, ceil(fitted.width));
 +	const CGFloat boxH = MAX(44.0, ceil(fitted.height));
 +	const CGFloat boxX = [[self view] bounds].size.width - safe.right - margin - boxW;
@@ -1438,8 +1449,9 @@ index e16ddee..530df91 100644
 +	                                                prevRxBytes:&_stats_prev_rx_bytes
 +	                                                prevTxBytes:&_stats_prev_tx_bytes
 +	                                                 prevFrames:&_stats_prev_frames];
-+	NSString *display = [_session_view renderStatistics];
-+	[_stats_hud_label setText:[NSString stringWithFormat:@"%@\n%@", summary ?: @"", display]];
++	[_stats_hud_label setText:[NSString stringWithFormat:@"%@\n%@\n%@", summary ?: @"",
++	                                                     [_session_view renderStatistics],
++	                                                     [_session_view pointerStatistics]]];
 +	[self layoutStatsHud];
 +}
 +
@@ -1454,6 +1466,7 @@ index e16ddee..530df91 100644
 +		_stats_prev_tx_bytes = 0;
 +		_stats_prev_frames = 0;
 +		[_stats_hud_label setHidden:NO];
++		[_session_view setComparesPointer:YES];
 +		[self updateStatsHud:nil];
 +		[self stopStatsHudTimer];
 +		_stats_hud_timer = [[NSTimer timerWithTimeInterval:1.0
@@ -1467,6 +1480,7 @@ index e16ddee..530df91 100644
 +	{
 +		[self stopStatsHudTimer];
 +		[_stats_hud_label setHidden:YES];
++		[_session_view setComparesPointer:NO];
 +	}
 +}
 +
@@ -2649,6 +2663,169 @@ index 0000000..8d46e07
 +void edge_placement_get_point(EdgePlacement placement, EdgeArea area, double *x, double *y);
 +
 +#endif /* IFREERDP_EDGE_PLACEMENT_H */
+diff --git a/client/iOS/Misc/PointerComparison.c b/client/iOS/Misc/PointerComparison.c
+new file mode 100644
+index 0000000..071d57f
+--- /dev/null
++++ b/client/iOS/Misc/PointerComparison.c
+@@ -0,0 +1,91 @@
++/*
++ Compares ways to ask the system to show the pointer earlier, by turns on one connection
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#include "PointerComparison.h"
++
++#include <stdio.h>
++
++#define TURNS (PointerWays * POINTER_COMPARISON_ROUNDS)
++// About two seconds of movement
++#define TURN_UPDATES 240
++// The system may need some updates to follow a request
++#define SETTLING_UPDATES 20
++// The pointer has rested
++#define PAUSE 0.05
++
++bool pointer_comparison_done(const PointerComparison *comparison)
++{
++	return comparison->turn >= TURNS;
++}
++
++PointerWay pointer_comparison_way(const PointerComparison *comparison)
++{
++	if (pointer_comparison_done(comparison))
++		return PointerWayNormal;
++	// Every round begins with another way
++	return (PointerWay)((comparison->turn + comparison->turn / PointerWays) % PointerWays);
++}
++
++bool pointer_comparison_add(PointerComparison *comparison, double moved, double ready,
++                            double deadline, double shown, bool immediate)
++{
++	if (pointer_comparison_done(comparison))
++		return false;
++
++	PointerTotals *totals = &comparison->totals[pointer_comparison_way(comparison)];
++	const double interval = ready - comparison->last;
++	comparison->last = ready;
++	if (++comparison->updates <= SETTLING_UPDATES)
++		return false;
++
++	totals->updates++;
++	totals->immediate += immediate;
++	totals->late += ready > deadline;
++	totals->wait += shown - moved;
++	totals->margin += deadline - ready;
++	if (interval < PAUSE)
++	{
++		totals->intervals++;
++		totals->interval += interval;
++	}
++	if (comparison->updates < SETTLING_UPDATES + TURN_UPDATES)
++		return false;
++
++	comparison->turn++;
++	comparison->updates = 0;
++	return true;
++}
++
++static double per(double sum, double count)
++{
++	return count > 0 ? sum / count : 0;
++}
++
++void pointer_comparison_print(const PointerComparison *comparison, char *text, size_t size)
++{
++	static const char *names[PointerWays] = { "normal", "immediate", "+continuous", "+low latency" };
++	int used = 0;
++	if (pointer_comparison_done(comparison))
++		used = snprintf(text, size, "Pointer test DONE");
++	else
++		used = snprintf(text, size, "Pointer test %d of %d, keep moving the pointer",
++		                comparison->turn + 1, TURNS);
++	if (used >= 0 && (size_t)used < size)
++		used += snprintf(text + used, size - used,
++		                 "\n              granted  wait ms  spare ms   late  per s");
++	for (int i = 0; i < PointerWays && used >= 0 && (size_t)used < size; i++)
++	{
++		const PointerTotals *totals = &comparison->totals[i];
++		used += snprintf(text + used, size - used, "\n%-13s %6.0f%%  %7.2f  %8.2f  %4.1f%%  %5.1f",
++		                 names[i], per(totals->immediate * 100, totals->updates),
++		                 per(totals->wait * 1000, totals->updates),
++		                 per(totals->margin * 1000, totals->updates),
++		                 per(totals->late * 100, totals->updates),
++		                 per(totals->intervals, totals->interval));
++	}
++}
+diff --git a/client/iOS/Misc/PointerComparison.h b/client/iOS/Misc/PointerComparison.h
+new file mode 100644
+index 0000000..4107fc5
+--- /dev/null
++++ b/client/iOS/Misc/PointerComparison.h
+@@ -0,0 +1,60 @@
++/*
++ Compares ways to ask the system to show the pointer earlier, by turns on one connection
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#ifndef IFREERDP_POINTER_COMPARISON_H
++#define IFREERDP_POINTER_COMPARISON_H
++
++#include <stdbool.h>
++#include <stddef.h>
++
++// Each way adds to the one before
++typedef enum
++{
++	PointerWayNormal = 0,
++	PointerWayImmediate,
++	PointerWayContinuous,
++	PointerWayLowLatency,
++	PointerWays
++} PointerWay;
++
++#define POINTER_COMPARISON_ROUNDS 3
++
++typedef struct
++{
++	double updates;
++	double immediate; // updates the system wanted to show immediately
++	double late;      // updates that were ready after the deadline
++	double wait;      // s, from the move to the time the system expects it on screen
++	double margin;    // s, left until the deadline
++	double intervals;
++	double interval; // s, between updates while the pointer keeps moving
++} PointerTotals;
++
++// Start with all zero
++typedef struct
++{
++	PointerTotals totals[PointerWays];
++	int turn;
++	int updates; // in this turn
++	double last; // time of the last update in this turn
++} PointerComparison;
++
++// PointerWayNormal once all turns are done
++PointerWay pointer_comparison_way(const PointerComparison *comparison);
++bool pointer_comparison_done(const PointerComparison *comparison);
++
++/*
++ Counts an update of the screen that moves the pointer. All times are on the same clock. Returns
++ true if another way has to be used from now on.
++ */
++bool pointer_comparison_add(PointerComparison *comparison, double moved, double ready,
++                            double deadline, double shown, bool immediate);
++
++void pointer_comparison_print(const PointerComparison *comparison, char *text, size_t size);
++
++#endif /* IFREERDP_POINTER_COMPARISON_H */
 diff --git a/client/iOS/Misc/PointerTracking.c b/client/iOS/Misc/PointerTracking.c
 new file mode 100644
 index 0000000..acb5ae7
@@ -4500,10 +4677,10 @@ index e87d93d..0000000
 -
 -@end
 diff --git a/client/iOS/Views/RDPSessionView.h b/client/iOS/Views/RDPSessionView.h
-index 722bccc..d91cbf8 100644
+index 722bccc..8ca5f6b 100644
 --- a/client/iOS/Views/RDPSessionView.h
 +++ b/client/iOS/Views/RDPSessionView.h
-@@ -19,14 +19,25 @@
+@@ -19,14 +19,28 @@
  }
  
  @property(nonatomic, assign) BOOL hardwareKeyboardActive;
@@ -4530,16 +4707,20 @@ index 722bccc..d91cbf8 100644
 +- (void)pauseDisplay;
 +- (void)resumeDisplay;
 +- (NSString *)renderStatistics;
++// tries by turns how early the system shows the pointer
++- (void)setComparesPointer:(BOOL)compares;
++- (NSString *)pointerStatistics;
  
  @end
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 71f36d9..83f080d 100644
+index 71f36d9..692351a 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
-@@ -11,13 +11,18 @@
+@@ -11,13 +11,19 @@
  #import "RDPSessionView.h"
  #import "RDPCursor.h"
  #import "RDPKeyboard.h"
++#import "PointerComparison.h"
 +#import "ScrollPrediction.h"
  
  #include <winpr/wtypes.h>
@@ -4555,7 +4736,7 @@ index 71f36d9..83f080d 100644
  @class RDPSessionView;
  
  @interface RDPSessionDisplayLinkTarget : NSObject
-@@ -34,21 +39,52 @@
+@@ -34,21 +40,58 @@
  	id<MTLDevice> _metalDevice;
  	id<MTLCommandQueue> _commandQueue;
  	id<MTLRenderPipelineState> _pipelineState;
@@ -4597,11 +4778,17 @@ index 71f36d9..83f080d 100644
  	CGPoint _cursorPosition;
  	CGPoint _cursorHotspot;
 +	BOOL _hasCursorPosition;
++	id _updateLink; // UIUpdateLink
++	PointerComparison _comparison;
++	CFTimeInterval _cursorMoved; // first move that is not on screen yet
++	BOOL _showsMark;             // instead of a cursor that the server draws itself
  }
  
  - (void)configureMetal;
  - (void)configureDesktopTexture;
 +- (void)updateRemoteCursorFrame;
++- (void)requestPointerWay API_AVAILABLE(ios(18.0));
++- (void)pointerDidUpdate:(UIUpdateInfo *)info API_AVAILABLE(ios(18.0));
  - (void)scheduleRender;
  - (void)renderDisplayLink:(CADisplayLink *)displayLink;
 +- (BOOL)encodePicture:(const RDPSessionPicture *)picture
@@ -4609,7 +4796,7 @@ index 71f36d9..83f080d 100644
  @end
  
  @implementation RDPSessionDisplayLinkTarget
-@@ -83,6 +119,7 @@
+@@ -83,6 +126,7 @@
  - (void)setSession:(RDPSession *)session
  {
  	_session = session;
@@ -4617,7 +4804,7 @@ index 71f36d9..83f080d 100644
  	[self configureDesktopTexture];
  	[self setNeedsDisplayInRemoteRect:[self bounds]];
  }
-@@ -99,65 +136,127 @@
+@@ -99,65 +143,203 @@
  	_session = nil;
  	_pendingDirtyRect = CGRectNull;
  	_hasPendingDirtyRect = NO;
@@ -4661,6 +4848,7 @@ index 71f36d9..83f080d 100644
 -		return;
 -	}
 -
++	_showsMark = NO;
  	_cursorHotspot = [cursor hotspot];
  	[_cursorImageView setImage:[cursor image]];
 -	[_cursorImageView setHidden:NO];
@@ -4671,22 +4859,97 @@ index 71f36d9..83f080d 100644
  {
  	_cursorPosition = position;
 +	_hasCursorPosition = YES;
++	if (_updateLink)
++	{
++		if (_cursorMoved == 0)
++			_cursorMoved = CACurrentMediaTime();
++		if (![_cursorImageView image])
++		{
++			UIImage *mark = [UIImage systemImageNamed:@"plus.circle"];
++			[_cursorImageView setImage:mark];
++			_cursorHotspot = CGPointMake([mark size].width / 2, [mark size].height / 2);
++			_showsMark = YES;
++		}
++	}
  	[self updateRemoteCursorFrame];
  }
  
 -- (void)showRemoteCursor
-+- (void)forgetRemoteCursorPosition
++- (void)setComparesPointer:(BOOL)compares
++{
++	if (@available(iOS 18.0, *))
++	{
++		[(UIUpdateLink *)_updateLink setEnabled:NO];
++		[_updateLink release];
++		_updateLink = nil;
++		if (_showsMark)
++			[self setRemoteCursor:nil];
++		if (!compares)
++			return;
++
++		_comparison = (PointerComparison){ 0 };
++		_cursorMoved = 0;
++		UIUpdateLink *link = [UIUpdateLink updateLinkForView:self];
++		__block RDPSessionView *view = self; // not retained
++		[link addActionToPhase:[UIUpdateActionPhase afterCATransactionCommit]
++		               handler:^(UIUpdateLink *updateLink, UIUpdateInfo *info) {
++			               (void)updateLink;
++			               [view pointerDidUpdate:info];
++		               }];
++		_updateLink = [link retain];
++		[self requestPointerWay];
++	}
++}
++
++- (void)requestPointerWay
  {
 -	if ([_cursorImageView image])
 -		[_cursorImageView setHidden:NO];
-+	_hasCursorPosition = NO;
-+	[self updateRemoteCursorFrame];
++	UIUpdateLink *link = _updateLink;
++	const PointerWay way = pointer_comparison_way(&_comparison);
++	[link setWantsImmediatePresentation:way >= PointerWayImmediate];
++	[link setRequiresContinuousUpdates:way >= PointerWayContinuous];
++	[link setPreferredFrameRateRange:way >= PointerWayContinuous
++	                                     ? CAFrameRateRangeMake(120.0f, 120.0f, 120.0f)
++	                                     : CAFrameRateRangeDefault];
++	[link setWantsLowLatencyEventDispatch:way >= PointerWayLowLatency];
  }
  
 -- (void)hideRemoteCursor
-+- (void)sendFinger:(NSUInteger)slot phase:(NSString *)phase
++- (void)pointerDidUpdate:(UIUpdateInfo *)info
  {
 -	[_cursorImageView setHidden:YES];
++	if (_cursorMoved == 0)
++		return;
++	const CFTimeInterval moved = _cursorMoved;
++	_cursorMoved = 0;
++	if (pointer_comparison_add(&_comparison, moved, CACurrentMediaTime(),
++	                           [info completionDeadlineTime], [info estimatedPresentationTime],
++	                           [info isImmediatePresentationExpected]))
++		[self requestPointerWay];
++}
++
++- (NSString *)pointerStatistics
++{
++	if (!_updateLink)
++		return @"Pointer test needs iPadOS 18";
++	char text[1024];
++	pointer_comparison_print(&_comparison, text, sizeof(text));
++	NSProcessInfo *process = [NSProcessInfo processInfo];
++	return [NSString stringWithFormat:@"%s\niPadOS %@ | screen %ld Hz | low power %d | heat %ld", text,
++	                                  [[UIDevice currentDevice] systemVersion],
++	                                  (long)[[[self window] screen] maximumFramesPerSecond],
++	                                  [process isLowPowerModeEnabled], (long)[process thermalState]];
++}
++
++- (void)forgetRemoteCursorPosition
++{
++	_hasCursorPosition = NO;
++	[self updateRemoteCursorFrame];
++}
++
++- (void)sendFinger:(NSUInteger)slot phase:(NSString *)phase
++{
 +	[_session sendFinger:(UINT16)_fingerIDs[slot] phase:phase position:_lastPoints[slot]];
 +}
 +
@@ -4700,10 +4963,12 @@ index 71f36d9..83f080d 100644
 +		[_fingers[i] release];
 +		_fingers[i] = nil;
 +	}
-+}
-+
+ }
+ 
+-- (void)setDefaultRemoteCursor
 +- (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSString *)phase
-+{
+ {
+-	[self setRemoteCursor:[RDPCursor defaultCursor]];
 +	if (![_session nativeTouchAvailable])
 +		return;
 +
@@ -4751,12 +5016,10 @@ index 71f36d9..83f080d 100644
 +		[self cancelRemoteTouches];
 +	else
 +		[self forwardTouches:touches phase:@"down"];
- }
- 
--- (void)setDefaultRemoteCursor
++}
++
 +- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
- {
--	[self setRemoteCursor:[RDPCursor defaultCursor]];
++{
 +	[self forwardTouches:touches phase:@"move"];
 +}
 +
@@ -4771,7 +5034,7 @@ index 71f36d9..83f080d 100644
  }
  
  - (void)configureMetal
-@@ -191,6 +290,92 @@
+@@ -191,6 +373,92 @@
  	     "  constexpr sampler textureSampler(address::clamp_to_edge, filter::linear);\n"
  	     "  float4 color = desktop.sample(textureSampler, in.texCoord);\n"
  	     "  return float4(color.rgb, 1.0);\n"
@@ -4864,7 +5127,7 @@ index 71f36d9..83f080d 100644
  	     "}\n";
  
  	NSError *error = nil;
-@@ -211,6 +396,13 @@
+@@ -211,6 +479,13 @@
  	[descriptor setFragmentFunction:fragmentFunction];
  	[[descriptor colorAttachments][0] setPixelFormat:MTLPixelFormatBGRA8Unorm];
  	_pipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -4878,7 +5141,7 @@ index 71f36d9..83f080d 100644
  	[vertexFunction release];
  	[fragmentFunction release];
  	[library release];
-@@ -221,16 +413,78 @@
+@@ -221,16 +496,78 @@
  		return;
  	}
  
@@ -4958,7 +5221,7 @@ index 71f36d9..83f080d 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  
-@@ -248,16 +502,20 @@
+@@ -248,16 +585,20 @@
  	                                                       width:width
  	                                                      height:height
  	                                                   mipmapped:NO];
@@ -4980,7 +5243,7 @@ index 71f36d9..83f080d 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  }
-@@ -272,15 +530,54 @@
+@@ -272,15 +613,54 @@
  	if (CGRectIsNull(rect) || CGRectIsEmpty(rect))
  		return;
  
@@ -5037,7 +5300,7 @@ index 71f36d9..83f080d 100644
  }
  
  - (void)didMoveToWindow
-@@ -289,27 +586,99 @@
+@@ -289,27 +669,99 @@
  	[self scheduleRender];
  }
  
@@ -5078,7 +5341,10 @@ index 71f36d9..83f080d 100644
 +		rects = [[_metalDevice newBufferWithBytes:picture->rects
 +		                                   length:length
 +		                                  options:MTLResourceStorageModeShared] autorelease];
-+
+ 
+-	if (_desktopTexture)
+-		[self setNeedsDisplayInRemoteRect:CGRectMake(0, 0, [_desktopTexture width],
+-		                                             [_desktopTexture height])];
 +	id<MTLRenderCommandEncoder> encoder = nil;
 +	if (textures[0] && textures[1] && (rects || length <= 4096))
 +	{
@@ -5095,10 +5361,7 @@ index 71f36d9..83f080d 100644
 +				CFRelease(planes[i]);
 +		return NO;
 +	}
- 
--	if (_desktopTexture)
--		[self setNeedsDisplayInRemoteRect:CGRectMake(0, 0, [_desktopTexture width],
--		                                             [_desktopTexture height])];
++
 +	const float target[4] = { (float)picture->origin.x, (float)picture->origin.y,
 +		                      (float)[_desktopTexture width], (float)[_desktopTexture height] };
 +	[encoder setRenderPipelineState:_picturePipeline];
@@ -5150,7 +5413,7 @@ index 71f36d9..83f080d 100644
  	{
  		[_displayLink setPaused:YES];
  		return;
-@@ -323,29 +692,52 @@
+@@ -323,29 +775,52 @@
  		return;
  	}
  
@@ -5223,7 +5486,7 @@ index 71f36d9..83f080d 100644
  
  	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
  	[[pass colorAttachments][0] setTexture:[drawable texture]];
-@@ -353,17 +745,66 @@
+@@ -353,17 +828,66 @@
  	[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
  	[[pass colorAttachments][0] setClearColor:MTLClearColorMake(0.0, 0.0, 0.0, 1.0)];
  
@@ -5296,7 +5559,14 @@ index 71f36d9..83f080d 100644
  }
  
  static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
-@@ -497,8 +938,14 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+@@ -491,14 +1015,21 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+ 
+ - (void)dealloc
+ {
++	[self setComparesPointer:NO];
+ 	[_displayLinkTarget clearView];
+ 	[_displayLink invalidate];
+ 	[_displayLink release];
  	[_displayLinkTarget release];
  	[_desktopTexture release];
  	[_pipelineState release];
@@ -5508,10 +5778,10 @@ index 4970407..67e03ef 100644
    INSTALL_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make install_sw
  )
 diff --git a/client/iOS/iFreeRDP.plist.in b/client/iOS/iFreeRDP.plist.in
-index 582576a..7323574 100644
+index 582576a..697f1de 100644
 --- a/client/iOS/iFreeRDP.plist.in
 +++ b/client/iOS/iFreeRDP.plist.in
-@@ -2,6 +2,8 @@
+@@ -2,10 +2,12 @@
  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
  <plist version="1.0">
  <dict>
@@ -5520,6 +5790,11 @@ index 582576a..7323574 100644
  	<key>CFBundleDevelopmentRegion</key>
  	<string>English</string>
  	<key>CFBundleDisplayName</key>
+-	<string>@PROJECT_NAME@</string>
++	<string>iFreeRDP Test</string>
+ 	<key>CFBundleExecutable</key>
+ 	<string>@PROJECT_NAME@</string>
+ 	<key>CFBundleIconFiles</key>
 @@ -68,6 +70,10 @@
  		<string>UIInterfaceOrientationLandscapeLeft</string>
  		<string>UIInterfaceOrientationLandscapeRight</string>
