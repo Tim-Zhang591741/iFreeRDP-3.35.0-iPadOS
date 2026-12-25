@@ -255,7 +255,7 @@ index ed1cc51..38ac1bd 100644
  		if ((capsSet.flags & RDPGFX_CAPS_FLAG_HEVC_ENABLE) != 0)
  		{
 diff --git a/client/iOS/CMakeLists.txt b/client/iOS/CMakeLists.txt
-index 0e90f9d..3f2d895 100644
+index 0e90f9d..28a164b 100644
 --- a/client/iOS/CMakeLists.txt
 +++ b/client/iOS/CMakeLists.txt
 @@ -137,6 +137,14 @@ set(SRCS
@@ -264,8 +264,8 @@ index 0e90f9d..3f2d895 100644
      Misc/Reachability.m
 +    Misc/EdgePlacement.c
 +    Misc/EdgePlacement.h
-+    Misc/PointerComparison.c
-+    Misc/PointerComparison.h
++    Misc/PictureComparison.c
++    Misc/PictureComparison.h
 +    Misc/PointerTracking.c
 +    Misc/PointerTracking.h
 +    Misc/ScrollPrediction.c
@@ -490,7 +490,7 @@ index dd9cff2..6066ca1 100644
  
  - (id)initWithNibName:(NSString *)nibNameOrNil
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index e16ddee..921e210 100644
+index e16ddee..972c3ff 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
 @@ -10,20 +10,29 @@
@@ -1451,7 +1451,7 @@ index e16ddee..921e210 100644
 +	                                                 prevFrames:&_stats_prev_frames];
 +	[_stats_hud_label setText:[NSString stringWithFormat:@"%@\n%@\n%@", summary ?: @"",
 +	                                                     [_session_view renderStatistics],
-+	                                                     [_session_view pointerStatistics]]];
++	                                                     [_session_view comparisonStatistics]]];
 +	[self layoutStatsHud];
 +}
 +
@@ -1466,7 +1466,7 @@ index e16ddee..921e210 100644
 +		_stats_prev_tx_bytes = 0;
 +		_stats_prev_frames = 0;
 +		[_stats_hud_label setHidden:NO];
-+		[_session_view setComparesPointer:YES];
++		[_session_view setComparesPictures:YES];
 +		[self updateStatsHud:nil];
 +		[self stopStatsHudTimer];
 +		_stats_hud_timer = [[NSTimer timerWithTimeInterval:1.0
@@ -1480,7 +1480,7 @@ index e16ddee..921e210 100644
 +	{
 +		[self stopStatsHudTimer];
 +		[_stats_hud_label setHidden:YES];
-+		[_session_view setComparesPointer:NO];
++		[_session_view setComparesPictures:NO];
 +	}
 +}
 +
@@ -2663,73 +2663,86 @@ index 0000000..8d46e07
 +void edge_placement_get_point(EdgePlacement placement, EdgeArea area, double *x, double *y);
 +
 +#endif /* IFREERDP_EDGE_PLACEMENT_H */
-diff --git a/client/iOS/Misc/PointerComparison.c b/client/iOS/Misc/PointerComparison.c
+diff --git a/client/iOS/Misc/PictureComparison.c b/client/iOS/Misc/PictureComparison.c
 new file mode 100644
-index 0000000..071d57f
+index 0000000..50d3552
 --- /dev/null
-+++ b/client/iOS/Misc/PointerComparison.c
-@@ -0,0 +1,91 @@
++++ b/client/iOS/Misc/PictureComparison.c
+@@ -0,0 +1,125 @@
 +/*
-+ Compares ways to ask the system to show the pointer earlier, by turns on one connection
++ Compares ways to show the pictures of the desktop, by turns on one connection
 +
 + This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 + If a copy of the MPL was not distributed with this file, You can obtain one at
 + http://mozilla.org/MPL/2.0/.
 + */
 +
-+#include "PointerComparison.h"
++#include "PictureComparison.h"
 +
 +#include <stdio.h>
 +
-+#define TURNS (PointerWays * POINTER_COMPARISON_ROUNDS)
-+// About two seconds of movement
-+#define TURN_UPDATES 240
-+// The system may need some updates to follow a request
-+#define SETTLING_UPDATES 20
-+// The pointer has rested
++#define PHASE_TURNS (PictureWays * PICTURE_COMPARISON_ROUNDS)
++#define TURNS (PicturePhases * PHASE_TURNS)
++#define BIN 0.0005
++// The pictures do not follow each other
 +#define PAUSE 0.05
 +
-+bool pointer_comparison_done(const PointerComparison *comparison)
++// About three seconds of scrolling, and of typing
++static const int turnPictures[PicturePhases] = { 240, 20 };
++// The system may need some updates to follow a request
++static const int settlingPictures[PicturePhases] = { 20, 2 };
++
++bool picture_comparison_done(const PictureComparison *comparison)
 +{
 +	return comparison->turn >= TURNS;
 +}
 +
-+PointerWay pointer_comparison_way(const PointerComparison *comparison)
++PictureWay picture_comparison_way(const PictureComparison *comparison)
 +{
-+	if (pointer_comparison_done(comparison))
-+		return PointerWayNormal;
++	if (picture_comparison_done(comparison))
++		return PictureWayNormal;
 +	// Every round begins with another way
-+	return (PointerWay)((comparison->turn + comparison->turn / PointerWays) % PointerWays);
++	return (PictureWay)((comparison->turn + comparison->turn / PictureWays) % PictureWays);
 +}
 +
-+bool pointer_comparison_add(PointerComparison *comparison, double moved, double ready,
-+                            double deadline, double shown, bool immediate)
++PictureTotals *picture_comparison_draw(PictureComparison *comparison, PicturePhase phase)
 +{
-+	if (pointer_comparison_done(comparison))
-+		return false;
++	if (picture_comparison_done(comparison) ||
++	    phase != (PicturePhase)(comparison->turn / PHASE_TURNS))
++		return NULL;
 +
-+	PointerTotals *totals = &comparison->totals[pointer_comparison_way(comparison)];
-+	const double interval = ready - comparison->last;
-+	comparison->last = ready;
-+	if (++comparison->updates <= SETTLING_UPDATES)
-+		return false;
++	PictureTotals *totals = &comparison->totals[phase][picture_comparison_way(comparison)];
++	if (++comparison->drawn <= settlingPictures[phase])
++		return NULL;
 +
-+	totals->updates++;
-+	totals->immediate += immediate;
-+	totals->late += ready > deadline;
-+	totals->wait += shown - moved;
-+	totals->margin += deadline - ready;
-+	if (interval < PAUSE)
++	totals->drawn++;
++	if (comparison->drawn == settlingPictures[phase] + turnPictures[phase])
++	{
++		comparison->turn++;
++		comparison->drawn = 0;
++	}
++	return totals;
++}
++
++void picture_comparison_show(PictureComparison *comparison, PictureTotals *totals, int turn,
++                             double arrived, double shown)
++{
++	const double wait = shown - arrived;
++	const double interval = shown - comparison->last;
++	const int bin = (int)(wait / BIN);
++
++	totals->shown++;
++	totals->wait += wait;
++	totals->waits[bin < 0                          ? 0
++	              : bin >= PICTURE_COMPARISON_BINS ? PICTURE_COMPARISON_BINS - 1
++	                                               : bin]++;
++	if (turn == comparison->lastTurn && interval > 0 && interval < PAUSE)
 +	{
 +		totals->intervals++;
 +		totals->interval += interval;
 +	}
-+	if (comparison->updates < SETTLING_UPDATES + TURN_UPDATES)
-+		return false;
-+
-+	comparison->turn++;
-+	comparison->updates = 0;
-+	return true;
++	comparison->last = shown;
++	comparison->lastTurn = turn;
 +}
 +
 +static double per(double sum, double count)
@@ -2737,45 +2750,66 @@ index 0000000..071d57f
 +	return count > 0 ? sum / count : 0;
 +}
 +
-+void pointer_comparison_print(const PointerComparison *comparison, char *text, size_t size)
++// ms, 95 of 100 pictures were shown earlier
++static double slow_wait(const PictureTotals *totals)
 +{
-+	static const char *names[PointerWays] = { "normal", "immediate", "+continuous", "+low latency" };
++	int seen = 0;
++	int bin = 0;
++	while (bin < PICTURE_COMPARISON_BINS - 1 &&
++	       (seen += totals->waits[bin]) * 100.0 < totals->shown * 95.0)
++		bin++;
++	return totals->shown > 0 ? (bin + 1) * BIN * 1000 : 0;
++}
++
++void picture_comparison_print(const PictureComparison *comparison, char *text, size_t size)
++{
++	static const char *names[PictureWays] = { "normal", "immediate", "+continuous" };
++	static const char *phases[PicturePhases] = { "scrolling", "typing" };
++	static const char *requests[PicturePhases] = { "keep scrolling or play a video",
++		                                           "type one letter after another" };
 +	int used = 0;
-+	if (pointer_comparison_done(comparison))
-+		used = snprintf(text, size, "Pointer test DONE");
++	if (picture_comparison_done(comparison))
++		used = snprintf(text, size, "Picture test DONE");
 +	else
-+		used = snprintf(text, size, "Pointer test %d of %d, keep moving the pointer",
-+		                comparison->turn + 1, TURNS);
-+	if (used >= 0 && (size_t)used < size)
-+		used += snprintf(text + used, size - used,
-+		                 "\n              granted  wait ms  spare ms   late  per s");
-+	for (int i = 0; i < PointerWays && used >= 0 && (size_t)used < size; i++)
++		used = snprintf(text, size, "Picture test %d of %d, %s", comparison->turn + 1, TURNS,
++		                requests[comparison->turn / PHASE_TURNS]);
++
++	for (int phase = 0; phase < PicturePhases; phase++)
 +	{
-+		const PointerTotals *totals = &comparison->totals[i];
-+		used += snprintf(text + used, size - used, "\n%-13s %6.0f%%  %7.2f  %8.2f  %4.1f%%  %5.1f",
-+		                 names[i], per(totals->immediate * 100, totals->updates),
-+		                 per(totals->wait * 1000, totals->updates),
-+		                 per(totals->margin * 1000, totals->updates),
-+		                 per(totals->late * 100, totals->updates),
-+		                 per(totals->intervals, totals->interval));
++		if (used >= 0 && (size_t)used < size)
++			used += snprintf(text + used, size - used,
++			                 "\n%-11s shown ms   95%%  per s  main ms  granted   late  known",
++			                 phases[phase]);
++		for (int i = 0; i < PictureWays && used >= 0 && (size_t)used < size; i++)
++		{
++			const PictureTotals *totals = &comparison->totals[phase][i];
++			used += snprintf(text + used, size - used,
++			                 "\n%-11s %8.2f %5.1f  %5.1f  %7.2f  %6.0f%%  %4.1f%%  %4.0f%%", names[i],
++			                 per(totals->wait * 1000, totals->shown), slow_wait(totals),
++			                 per(totals->intervals, totals->interval),
++			                 per(totals->busy * 1000, totals->drawn),
++			                 per(totals->immediate * 100.0, totals->committed),
++			                 per(totals->late * 100.0, totals->committed),
++			                 per(totals->shown * 100.0, totals->drawn));
++		}
 +	}
 +}
-diff --git a/client/iOS/Misc/PointerComparison.h b/client/iOS/Misc/PointerComparison.h
+diff --git a/client/iOS/Misc/PictureComparison.h b/client/iOS/Misc/PictureComparison.h
 new file mode 100644
-index 0000000..4107fc5
+index 0000000..26b6589
 --- /dev/null
-+++ b/client/iOS/Misc/PointerComparison.h
-@@ -0,0 +1,60 @@
++++ b/client/iOS/Misc/PictureComparison.h
+@@ -0,0 +1,76 @@
 +/*
-+ Compares ways to ask the system to show the pointer earlier, by turns on one connection
++ Compares ways to show the pictures of the desktop, by turns on one connection
 +
 + This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 + If a copy of the MPL was not distributed with this file, You can obtain one at
 + http://mozilla.org/MPL/2.0/.
 + */
 +
-+#ifndef IFREERDP_POINTER_COMPARISON_H
-+#define IFREERDP_POINTER_COMPARISON_H
++#ifndef IFREERDP_PICTURE_COMPARISON_H
++#define IFREERDP_PICTURE_COMPARISON_H
 +
 +#include <stdbool.h>
 +#include <stddef.h>
@@ -2783,49 +2817,65 @@ index 0000000..4107fc5
 +// Each way adds to the one before
 +typedef enum
 +{
-+	PointerWayNormal = 0,
-+	PointerWayImmediate,
-+	PointerWayContinuous,
-+	PointerWayLowLatency,
-+	PointerWays
-+} PointerWay;
++	PictureWayNormal = 0,
++	PictureWayImmediate, // with the transaction of a screen update that is shown immediately
++	PictureWayContinuous,
++	PictureWays
++} PictureWay;
 +
-+#define POINTER_COMPARISON_ROUNDS 3
++// Pictures are drawn differently when they follow each other and after a pause
++typedef enum
++{
++	PicturePhaseFlow = 0,
++	PicturePhasePause,
++	PicturePhases
++} PicturePhase;
++
++#define PICTURE_COMPARISON_ROUNDS 3
++// Half a millisecond each, the last one has everything above
++#define PICTURE_COMPARISON_BINS 200
 +
 +typedef struct
 +{
-+	double updates;
-+	double immediate; // updates the system wanted to show immediately
-+	double late;      // updates that were ready after the deadline
-+	double wait;      // s, from the move to the time the system expects it on screen
-+	double margin;    // s, left until the deadline
++	int drawn;
++	double busy;   // s, on the main thread to draw
++	int committed; // with a transaction
++	int immediate; // of these, the system wanted to show immediately
++	int late;      // of these, ready after the deadline
++	int shown;     // the system reported when
++	double wait;   // s, from the arrival to the time it was on screen
++	int waits[PICTURE_COMPARISON_BINS];
 +	double intervals;
-+	double interval; // s, between updates while the pointer keeps moving
-+} PointerTotals;
++	double interval; // s, between pictures on screen that follow each other
++} PictureTotals;
 +
 +// Start with all zero
 +typedef struct
 +{
-+	PointerTotals totals[PointerWays];
++	PictureTotals totals[PicturePhases][PictureWays];
 +	int turn;
-+	int updates; // in this turn
-+	double last; // time of the last update in this turn
-+} PointerComparison;
++	int drawn; // in this turn
++	double last;
++	int lastTurn;
++} PictureComparison;
 +
-+// PointerWayNormal once all turns are done
-+PointerWay pointer_comparison_way(const PointerComparison *comparison);
-+bool pointer_comparison_done(const PointerComparison *comparison);
++// PictureWayNormal once all turns are done
++PictureWay picture_comparison_way(const PictureComparison *comparison);
++bool picture_comparison_done(const PictureComparison *comparison);
 +
 +/*
-+ Counts an update of the screen that moves the pointer. All times are on the same clock. Returns
-+ true if another way has to be used from now on.
++ Counts a picture that is drawn. Returns the totals that belong to it, or NULL if it does not
++ count, and moves on to the next turn after the last picture of this one.
 + */
-+bool pointer_comparison_add(PointerComparison *comparison, double moved, double ready,
-+                            double deadline, double shown, bool immediate);
++PictureTotals *picture_comparison_draw(PictureComparison *comparison, PicturePhase phase);
 +
-+void pointer_comparison_print(const PointerComparison *comparison, char *text, size_t size);
++// All times are in seconds on the same clock. turn is the one in which the picture was drawn.
++void picture_comparison_show(PictureComparison *comparison, PictureTotals *totals, int turn,
++                             double arrived, double shown);
 +
-+#endif /* IFREERDP_POINTER_COMPARISON_H */
++void picture_comparison_print(const PictureComparison *comparison, char *text, size_t size);
++
++#endif /* IFREERDP_PICTURE_COMPARISON_H */
 diff --git a/client/iOS/Misc/PointerTracking.c b/client/iOS/Misc/PointerTracking.c
 new file mode 100644
 index 0000000..acb5ae7
@@ -4677,7 +4727,7 @@ index e87d93d..0000000
 -
 -@end
 diff --git a/client/iOS/Views/RDPSessionView.h b/client/iOS/Views/RDPSessionView.h
-index 722bccc..8ca5f6b 100644
+index 722bccc..f36dd59 100644
 --- a/client/iOS/Views/RDPSessionView.h
 +++ b/client/iOS/Views/RDPSessionView.h
 @@ -19,14 +19,28 @@
@@ -4707,20 +4757,20 @@ index 722bccc..8ca5f6b 100644
 +- (void)pauseDisplay;
 +- (void)resumeDisplay;
 +- (NSString *)renderStatistics;
-+// tries by turns how early the system shows the pointer
-+- (void)setComparesPointer:(BOOL)compares;
-+- (NSString *)pointerStatistics;
++// tries by turns how early the system shows the pictures
++- (void)setComparesPictures:(BOOL)compares;
++- (NSString *)comparisonStatistics;
  
  @end
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 71f36d9..052fff8 100644
+index 71f36d9..b1098b3 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
 @@ -11,13 +11,19 @@
  #import "RDPSessionView.h"
  #import "RDPCursor.h"
  #import "RDPKeyboard.h"
-+#import "PointerComparison.h"
++#import "PictureComparison.h"
 +#import "ScrollPrediction.h"
  
  #include <winpr/wtypes.h>
@@ -4779,18 +4829,18 @@ index 71f36d9..052fff8 100644
  	CGPoint _cursorHotspot;
 +	BOOL _hasCursorPosition;
 +	id _updateLink; // UIUpdateLink
-+	PointerComparison _comparison;
-+	CFTimeInterval _cursorMoved; // first move that is not on screen yet
-+	BOOL _showsMark;             // instead of a cursor that the server draws itself
-+	NSUInteger _cursorMoves;
-+	NSUInteger _updates;
++	PictureComparison _comparison;
++	NSUInteger _comparisonRun;
++	PictureTotals *_drawnTotals; // of the picture in the screen update that is in progress
++	BOOL _followsPause;
  }
  
  - (void)configureMetal;
  - (void)configureDesktopTexture;
 +- (void)updateRemoteCursorFrame;
-+- (void)requestPointerWay API_AVAILABLE(ios(18.0));
-+- (void)pointerDidUpdate:(UIUpdateInfo *)info API_AVAILABLE(ios(18.0));
++- (PictureWay)pictureWay;
++- (void)requestPictureWay API_AVAILABLE(ios(18.0));
++- (void)screenDidUpdate:(UIUpdateInfo *)info API_AVAILABLE(ios(18.0));
  - (void)scheduleRender;
  - (void)renderDisplayLink:(CADisplayLink *)displayLink;
 +- (BOOL)encodePicture:(const RDPSessionPicture *)picture
@@ -4806,7 +4856,7 @@ index 71f36d9..052fff8 100644
  	[self configureDesktopTexture];
  	[self setNeedsDisplayInRemoteRect:[self bounds]];
  }
-@@ -99,65 +145,210 @@
+@@ -99,65 +145,193 @@
  	_session = nil;
  	_pendingDirtyRect = CGRectNull;
  	_hasPendingDirtyRect = NO;
@@ -4850,7 +4900,6 @@ index 71f36d9..052fff8 100644
 -		return;
 -	}
 -
-+	_showsMark = NO;
  	_cursorHotspot = [cursor hotspot];
  	[_cursorImageView setImage:[cursor image]];
 -	[_cursorImageView setHidden:NO];
@@ -4861,91 +4910,77 @@ index 71f36d9..052fff8 100644
  {
  	_cursorPosition = position;
 +	_hasCursorPosition = YES;
-+	if (_updateLink)
-+	{
-+		_cursorMoves++;
-+		if (_cursorMoved == 0)
-+			_cursorMoved = CACurrentMediaTime();
-+		if (![_cursorImageView image])
-+		{
-+			UIImage *mark = [UIImage systemImageNamed:@"plus.circle"];
-+			[_cursorImageView setImage:mark];
-+			_cursorHotspot = CGPointMake([mark size].width / 2, [mark size].height / 2);
-+			_showsMark = YES;
-+		}
-+	}
  	[self updateRemoteCursorFrame];
  }
  
 -- (void)showRemoteCursor
-+- (void)setComparesPointer:(BOOL)compares
-+{
++- (void)setComparesPictures:(BOOL)compares
+ {
+-	if ([_cursorImageView image])
+-		[_cursorImageView setHidden:NO];
 +	if (@available(iOS 18.0, *))
 +	{
 +		[(UIUpdateLink *)_updateLink setEnabled:NO];
 +		[_updateLink release];
 +		_updateLink = nil;
-+		if (_showsMark)
-+			[self setRemoteCursor:nil];
++		_comparisonRun++;
++		_drawnTotals = NULL;
 +		if (!compares)
 +			return;
 +
-+		_comparison = (PointerComparison){ 0 };
-+		_cursorMoved = 0;
-+		_cursorMoves = _updates = 0;
++		_comparison = (PictureComparison){ 0 };
 +		UIUpdateLink *link = [UIUpdateLink updateLinkForView:self];
 +		__block RDPSessionView *view = self; // not retained
 +		[link addActionToPhase:[UIUpdateActionPhase afterCATransactionCommit]
 +		               handler:^(UIUpdateLink *updateLink, UIUpdateInfo *info) {
 +			               (void)updateLink;
-+			               [view pointerDidUpdate:info];
++			               [view screenDidUpdate:info];
 +		               }];
 +		_updateLink = [link retain];
-+		[self requestPointerWay];
++		[self requestPictureWay];
 +		// Without this, the link has no effect and does not call its actions
 +		[link setEnabled:YES];
 +	}
-+}
-+
-+- (void)requestPointerWay
- {
--	if ([_cursorImageView image])
--		[_cursorImageView setHidden:NO];
-+	UIUpdateLink *link = _updateLink;
-+	const PointerWay way = pointer_comparison_way(&_comparison);
-+	[link setWantsImmediatePresentation:way >= PointerWayImmediate];
-+	[link setRequiresContinuousUpdates:way >= PointerWayContinuous];
-+	[link setPreferredFrameRateRange:way >= PointerWayContinuous
-+	                                     ? CAFrameRateRangeMake(120.0f, 120.0f, 120.0f)
-+	                                     : CAFrameRateRangeDefault];
-+	[link setWantsLowLatencyEventDispatch:way >= PointerWayLowLatency];
  }
  
 -- (void)hideRemoteCursor
-+- (void)pointerDidUpdate:(UIUpdateInfo *)info
++- (PictureWay)pictureWay
  {
 -	[_cursorImageView setHidden:YES];
-+	_updates++;
-+	if (_cursorMoved == 0)
-+		return;
-+	const CFTimeInterval moved = _cursorMoved;
-+	_cursorMoved = 0;
-+	if (pointer_comparison_add(&_comparison, moved, CACurrentMediaTime(),
-+	                           [info completionDeadlineTime], [info estimatedPresentationTime],
-+	                           [info isImmediatePresentationExpected]))
-+		[self requestPointerWay];
++	return _updateLink ? picture_comparison_way(&_comparison) : PictureWayNormal;
+ }
+ 
+-- (void)setDefaultRemoteCursor
++- (void)requestPictureWay
+ {
+-	[self setRemoteCursor:[RDPCursor defaultCursor]];
++	UIUpdateLink *link = _updateLink;
++	const PictureWay way = [self pictureWay];
++	[link setWantsImmediatePresentation:way >= PictureWayImmediate];
++	[link setRequiresContinuousUpdates:way >= PictureWayContinuous];
++	[link setPreferredFrameRateRange:way >= PictureWayContinuous
++	                                     ? CAFrameRateRangeMake(120.0f, 120.0f, 120.0f)
++	                                     : CAFrameRateRangeDefault];
 +}
 +
-+- (NSString *)pointerStatistics
++- (void)screenDidUpdate:(UIUpdateInfo *)info
++{
++	if (!_drawnTotals)
++		return;
++	_drawnTotals->committed++;
++	_drawnTotals->immediate += [info isImmediatePresentationExpected];
++	_drawnTotals->late += CACurrentMediaTime() > [info completionDeadlineTime];
++	_drawnTotals = NULL;
++}
++
++- (NSString *)comparisonStatistics
 +{
 +	if (!_updateLink)
-+		return @"Pointer test needs iPadOS 18";
++		return @"Picture test needs iPadOS 18";
 +	char text[1024];
-+	pointer_comparison_print(&_comparison, text, sizeof(text));
++	picture_comparison_print(&_comparison, text, sizeof(text));
 +	NSProcessInfo *process = [NSProcessInfo processInfo];
-+	return [NSString stringWithFormat:@"%s\nmoves %lu | updates %lu | iPadOS %@ | %ld Hz | "
-+	                                  @"low power %d | heat %ld",
-+	                                  text, (unsigned long)_cursorMoves, (unsigned long)_updates,
++	return [NSString stringWithFormat:@"%s\niPadOS %@ | %ld Hz | low power %d | heat %ld", text,
 +	                                  [[UIDevice currentDevice] systemVersion],
 +	                                  (long)[[[self window] screen] maximumFramesPerSecond],
 +	                                  [process isLowPowerModeEnabled], (long)[process thermalState]];
@@ -4972,12 +5007,10 @@ index 71f36d9..052fff8 100644
 +		[_fingers[i] release];
 +		_fingers[i] = nil;
 +	}
- }
- 
--- (void)setDefaultRemoteCursor
++}
++
 +- (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSString *)phase
- {
--	[self setRemoteCursor:[RDPCursor defaultCursor]];
++{
 +	if (![_session nativeTouchAvailable])
 +		return;
 +
@@ -5043,7 +5076,7 @@ index 71f36d9..052fff8 100644
  }
  
  - (void)configureMetal
-@@ -191,6 +382,92 @@
+@@ -191,6 +365,92 @@
  	     "  constexpr sampler textureSampler(address::clamp_to_edge, filter::linear);\n"
  	     "  float4 color = desktop.sample(textureSampler, in.texCoord);\n"
  	     "  return float4(color.rgb, 1.0);\n"
@@ -5136,7 +5169,7 @@ index 71f36d9..052fff8 100644
  	     "}\n";
  
  	NSError *error = nil;
-@@ -211,6 +488,13 @@
+@@ -211,6 +471,13 @@
  	[descriptor setFragmentFunction:fragmentFunction];
  	[[descriptor colorAttachments][0] setPixelFormat:MTLPixelFormatBGRA8Unorm];
  	_pipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -5150,7 +5183,7 @@ index 71f36d9..052fff8 100644
  	[vertexFunction release];
  	[fragmentFunction release];
  	[library release];
-@@ -221,16 +505,78 @@
+@@ -221,16 +488,78 @@
  		return;
  	}
  
@@ -5230,7 +5263,7 @@ index 71f36d9..052fff8 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  
-@@ -248,16 +594,20 @@
+@@ -248,16 +577,20 @@
  	                                                       width:width
  	                                                      height:height
  	                                                   mipmapped:NO];
@@ -5252,7 +5285,7 @@ index 71f36d9..052fff8 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  }
-@@ -272,15 +622,54 @@
+@@ -272,15 +605,58 @@
  	if (CGRectIsNull(rect) || CGRectIsEmpty(rect))
  		return;
  
@@ -5303,13 +5336,17 @@ index 71f36d9..052fff8 100644
 +	// The first one after a pause may still be in time for the next refresh.
 +	if (CACurrentMediaTime() - _lastDrawTime < DRAWING_PAUSE)
 +		return;
++	_followsPause = YES;
++	// Only the transaction of a screen update can be shown immediately
++	if ([self pictureWay] != PictureWayNormal)
++		return;
 +	_drawsAtOnce = YES;
 +	[self renderDisplayLink:_displayLink];
 +	_drawsAtOnce = NO;
  }
  
  - (void)didMoveToWindow
-@@ -289,27 +678,99 @@
+@@ -289,27 +665,99 @@
  	[self scheduleRender];
  }
  
@@ -5340,9 +5377,7 @@ index 71f36d9..052fff8 100644
 +		if (status == kCVReturnSuccess && planes[i])
 +			textures[i] = CVMetalTextureGetTexture(planes[i]);
 +	}
- 
--	_drawableSize = drawableSize;
--	[metalLayer setDrawableSize:drawableSize];
++
 +	// Only small arguments may be passed without a buffer.
 +	const size_t length = picture->count * sizeof(RECTANGLE_16);
 +	id<MTLBuffer> rects = nil;
@@ -5350,10 +5385,7 @@ index 71f36d9..052fff8 100644
 +		rects = [[_metalDevice newBufferWithBytes:picture->rects
 +		                                   length:length
 +		                                  options:MTLResourceStorageModeShared] autorelease];
- 
--	if (_desktopTexture)
--		[self setNeedsDisplayInRemoteRect:CGRectMake(0, 0, [_desktopTexture width],
--		                                             [_desktopTexture height])];
++
 +	id<MTLRenderCommandEncoder> encoder = nil;
 +	if (textures[0] && textures[1] && (rects || length <= 4096))
 +	{
@@ -5370,7 +5402,9 @@ index 71f36d9..052fff8 100644
 +				CFRelease(planes[i]);
 +		return NO;
 +	}
-+
+ 
+-	_drawableSize = drawableSize;
+-	[metalLayer setDrawableSize:drawableSize];
 +	const float target[4] = { (float)picture->origin.x, (float)picture->origin.y,
 +		                      (float)[_desktopTexture width], (float)[_desktopTexture height] };
 +	[encoder setRenderPipelineState:_picturePipeline];
@@ -5388,7 +5422,10 @@ index 71f36d9..052fff8 100644
 +	            vertexCount:4
 +	          instanceCount:picture->count];
 +	[encoder endEncoding];
-+
+ 
+-	if (_desktopTexture)
+-		[self setNeedsDisplayInRemoteRect:CGRectMake(0, 0, [_desktopTexture width],
+-		                                             [_desktopTexture height])];
 +	// The decoder must not reuse the memory before the GPU has read it.
 +	CVMetalTextureRef luma = planes[0];
 +	CVMetalTextureRef chroma = planes[1];
@@ -5422,7 +5459,7 @@ index 71f36d9..052fff8 100644
  	{
  		[_displayLink setPaused:YES];
  		return;
-@@ -323,29 +784,52 @@
+@@ -323,29 +771,57 @@
  		return;
  	}
  
@@ -5449,6 +5486,11 @@ index 71f36d9..052fff8 100644
 +	const CGSize desktopSize = CGSizeMake([_desktopTexture width], [_desktopTexture height]);
 +	if (!CGSizeEqualToSize([metalLayer drawableSize], desktopSize))
 +		[metalLayer setDrawableSize:desktopSize];
++	const CFTimeInterval began = CACurrentMediaTime();
++	const PictureWay way = [self pictureWay];
++	const BOOL withTransaction = way != PictureWayNormal;
++	if ([metalLayer presentsWithTransaction] != withTransaction)
++		[metalLayer setPresentsWithTransaction:withTransaction];
 +	id<CAMetalDrawable> drawable = [metalLayer nextDrawable];
 +	id<MTLCommandBuffer> commandBuffer = drawable ? [_commandQueue commandBuffer] : nil;
 +	if (!commandBuffer)
@@ -5495,7 +5537,7 @@ index 71f36d9..052fff8 100644
  
  	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
  	[[pass colorAttachments][0] setTexture:[drawable texture]];
-@@ -353,17 +837,66 @@
+@@ -353,17 +829,91 @@
  	[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
  	[[pass colorAttachments][0] setClearColor:MTLClearColorMake(0.0, 0.0, 0.0, 1.0)];
  
@@ -5530,6 +5572,21 @@ index 71f36d9..052fff8 100644
 +	const CFTimeInterval arrived = _pendingSince;
 +	_pendingSince = 0;
 +	const BOOL atOnce = _drawsAtOnce;
++	const NSUInteger run = _comparisonRun;
++	const int turn = _comparison.turn;
++	PictureTotals *totals = NULL;
++	if (_updateLink && arrived > 0)
++		totals = picture_comparison_draw(&_comparison, _followsPause ? PicturePhasePause
++		                                                             : PicturePhaseFlow);
++	_followsPause = NO;
++	if (_comparison.turn != turn)
++	{
++		// Not before this picture is on its way
++		dispatch_async(dispatch_get_main_queue(), ^{
++			if (@available(iOS 18.0, *))
++				[self requestPictureWay];
++		});
++	}
 +	[drawable addPresentedHandler:^(id<MTLDrawable> frame) {
 +	    double shown = frame.presentedTime;
 +	    dispatch_async(dispatch_get_main_queue(), ^{
@@ -5542,6 +5599,8 @@ index 71f36d9..052fff8 100644
 +			        self->_shownAfterMS[atOnce] += (shown - arrived) * 1000;
 +			        self->_shownCount[atOnce]++;
 +		        }
++		        if (totals && run == self->_comparisonRun)
++			        picture_comparison_show(&self->_comparison, totals, turn, arrived, shown);
 +	        }
 +	    });
 +	}];
@@ -5559,20 +5618,28 @@ index 71f36d9..052fff8 100644
 +	        [self scheduleRender];
 +	    });
 +	}];
-+	if (encoded)
++	if (encoded && !withTransaction)
 +		[commandBuffer presentDrawable:drawable];
  	[commandBuffer commit];
 -
 -	if (!_hasPendingDirtyRect)
 -		[_displayLink setPaused:YES];
++	if (encoded && withTransaction)
++	{
++		[commandBuffer waitUntilScheduled];
++		[drawable present];
++		_drawnTotals = totals;
++	}
++	if (totals)
++		totals->busy += CACurrentMediaTime() - began;
  }
  
  static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
-@@ -491,14 +1024,21 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+@@ -491,14 +1041,21 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
  
  - (void)dealloc
  {
-+	[self setComparesPointer:NO];
++	[self setComparesPictures:NO];
  	[_displayLinkTarget clearView];
  	[_displayLink invalidate];
  	[_displayLink release];
