@@ -1,12 +1,12 @@
 # iFreeRDP 交接与下一步优化
 
-更新于 2026-12-25。**当前版本为已装机的 iPad V6.1 和 Fedora 用户级 grd-v61 服务（V6.1）。** 服务端回滚点依次为 grd-v6、grd-v52、grd-v51、grd-v5、grd-v4 或 grd-v41、grd-v35、grd-v3 和 grd-flow，客户端回滚点为 V6、V5.2、V4 和 V2。各版的行为见下文“版本概要”，V4 及更早的对照数据在后面各节。
+更新于 2026-12-25。**当前版本为已装机的 iPad V6.1 和 Fedora 用户级 grd-v63 服务（V6.3）。** 服务端回滚点依次为 grd-v62、grd-v61、grd-v6、grd-v52、grd-v51、grd-v5、grd-v4 或 grd-v41、grd-v35、grd-v3 和 grd-flow，客户端回滚点为 V6、V5.2、V4 和 V2。各版的行为见下文“版本概要”，V4 及更早的对照数据在后面各节。
 
 ## 从哪里继续
 
 | 版本 | 代码和构建 | 用途 |
 |---|---|---|
-| V6.1 | [4f328cb](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/commit/4f328cb9c383fed2983596b5469b39f888e84467) · [成功构建](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/actions/runs/51715995903) | 当前安装版，分支 `build/ipados-v61` |
+| iPad V6.1 | [4f328cb](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/commit/4f328cb9c383fed2983596b5469b39f888e84467) · [成功构建](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/actions/runs/51715995903) | 当前安装版，分支 `build/ipados-v61` |
 | V6 | [e3698e5](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/commit/e3698e5b23eb3f61e6e44d28ad76af96f47f674b) · [成功构建](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/actions/runs/51535380984) | 客户端回滚点，分支 `build/ipados-v6` |
 | V5.2 | [34cc00f](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/commit/34cc00f248afff5eb7ac67d7befa5dd860d769a4) · [成功构建](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/actions/runs/51504410645) | 客户端回滚点，分支 `build/ipados-v52` |
 | V4 | [d07ae90](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/commit/d07ae904e7ef4bf242d6b9a6805aa94f69d7e687) · [成功构建](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/actions/runs/51297702717) | 客户端回滚点，分支 `build/ipados-v4-hevc` |
@@ -70,8 +70,8 @@ gdctl show
 journalctl --user -b -u "$unit" --no-pager | grep -E 'RDP.Flow|NVENC|embedded cursor|CapsAdvertise|RDP.INPUT' | tail
 ```
 
-- 当前目录为 `~/.local/libexec/grd-v61/`，服务覆盖文件为 `~/.config/systemd/user/gnome-remote-desktop.service.d/99-v61.conf`。
-- 启动时检查 RPM 版本和候选程序，不通过就交给上一版的启动脚本。异常退出会写入 `disabled` 标记，下次启动使用上一版。因此不要删除 `~/.local/libexec/` 下的 `grd-v61/`、`grd-v6/`、`grd-v52/`、`grd-v51/`、`grd-v5/`、`grd-v41/`、`grd-v4/`、`grd-v35/`、`grd-v3/`、`grd-flow/`，以及对应的 `99-v61.conf`、`99-v6.conf`、`99-v52.conf`、`99-v51.conf`、`99-v5.conf`、`99-v41.conf`、`98-v4.conf`、`97-v35.conf`、`96-v3.conf` 和 `95-flow.conf`。系统升级 gnome-remote-desktop 或 freerdp-libs 后这些版本会自动停用，需按新版本重建。
+- 当前目录为 `~/.local/libexec/grd-v63/`，服务覆盖文件为 `~/.config/systemd/user/gnome-remote-desktop.service.d/99-v63.conf`。
+- 启动时检查 RPM 版本和候选程序，不通过就交给上一版的启动脚本。异常退出会写入 `disabled` 标记，下次启动使用上一版。因此不要删除 `~/.local/libexec/` 下的 `grd-v63/`、`grd-v62/`、`grd-v61/`、`grd-v6/`、`grd-v52/`、`grd-v51/`、`grd-v5/`、`grd-v41/`、`grd-v4/`、`grd-v35/`、`grd-v3/`、`grd-flow/`，以及对应的 `99-v63.conf`、`99-v62.conf`、`99-v61.conf`、`99-v6.conf`、`99-v52.conf`、`99-v51.conf`、`99-v5.conf`、`99-v41.conf`、`98-v4.conf`、`97-v35.conf`、`96-v3.conf` 和 `95-flow.conf`。系统升级 gnome-remote-desktop 或 freerdp-libs 后这些版本会自动停用，需按新版本重建。
 - V5 起每版在 `~/Documents/Claude/ifreerdp-<版本>/` 下有 `<版本>-step.sh`（安装、检查和测量）、`<版本>-back.sh`（回到上一版）、`deploy/` 和 `source/`（补丁、说明和测试）。逐版回退：先运行当前版的 back 脚本，再断开 iPad 约 15 秒。
 - 从 V4 回到 V3.5：运行 `~/Documents/Claude/ifreerdp-v4/v4-back.sh` 或 `~/.local/libexec/grd-v4/rollback`，再断开 iPad 约 15 秒。iPad 应用不用更换，连接 V3.5 时使用 H.264。
 - 从 V3.5 回到 V3：先按上一条回到 V3.5，再运行 `~/Documents/Claude/ifreerdp-v3.5/v35-back.sh` 或 `~/.local/libexec/grd-v35/rollback`，再断开 iPad 约 15 秒。
@@ -102,6 +102,16 @@ journalctl --user -b -u "$unit" --no-pager | grep -E 'RDP.Flow|NVENC|embedded cu
   - 超过 50 ms 没有绘制时，新画面到了就画，连续的画面仍按屏幕刷新的节奏画。
   - 画面需要先转换才能显示时，同一帧只转换一次。
   - Stats 增加一行 `Shown after`，显示两种绘制方式从解码完到显示的平均时间。
+
+- **V6.2（服务端）**：
+  - 画面静止半秒后出现的整屏新内容才分块，滑动、动画和视频都整张送。分块途中又有十分之一以上的画面变化时，其余部分一次送完。
+  - 至少有 32 KB 数据在途时，低于当前估计的网速才算数，避免静止时丢几个小包就低估网速。
+- **V6.3（服务端）**：
+  - 关闭分块，每帧都整张显示。慢线路上换页要等整张传完才显示。`grd-v63/strips` 写入 1 可恢复 V6.2 的分块。
+  - 恢复滑动时，如果线路超过 2 秒没有排队，而且 BBR 记的网速不到已实测速度的一半，就让 BBR 重新测速。新连接的第一次大量传输还没有实测速度，只要 BBR 已离开开头的快速探测阶段，也会重新测速。做法是把当前连接的拥塞控制切到 reno 再切回 bbr，不改系统设置。
+  - 临时关闭重新测速：`touch $XDG_RUNTIME_DIR/grd-v63-no-probe`，服务重新启动后恢复。
+
+各节标题中的“公司网络”指在公司时 iPad 经蜂窝热点连接，不是公司 Wi-Fi，速度随信号变化较大。
 
 ### V5.2 公司网络实测
 
@@ -139,6 +149,23 @@ journalctl --user -b -u "$unit" --no-pager | grep -E 'RDP.Flow|NVENC|embedded cu
 - iPad 的 Stats：停顿后立即绘制平均 17.1 ms（344 张），按刷新节奏绘制 18.8 ms（1530 张）。两组画面的情形不同，1.7 ms 不是严格对照的收益。
 - 真机确认：滚动开关和日常使用正常，测量时没有花屏。
 - 已知问题：Stats 的标签最多显示 6 行，最后的 Drawable 行显示不出来，需把 `RDPSessionViewController.m` 中的 `setNumberOfLines` 改为 7。
+
+### V6.3 公司网络实测
+
+2026-12-25 经 Tailscale，最短往返约 20 ms，丢包接近 0。先测 V6.2 一轮，切换后测 V6.3 一轮。两轮之间线路变快（往返中位 42 → 30 ms），延迟和帧率的差别不能归因于版本。
+
+| 34 秒固定负载 | V6.2 | V6.3 |
+|---|---:|---:|
+| 总流量，MB | 12.9 | 13.7 |
+| 第一次打开的五页，MB | 5.3 | 5.8 |
+| 其中分块的页数 | 4/5 | 0/5 |
+| 滚动，MB/s | 1.08 / 1.07 | 1.11 / 1.07 |
+| 滚动帧率 / QP | 59 / 18 | 60 / 18 |
+
+- 使用者确认没有条纹、花屏，静止 4 分钟后滑动不卡。
+- **重新测速还没有在真机上触发过：** 同一连接内交替开关 8 轮，BBR 都没有把网速记低，两边结果相同。模拟线路（真实内核的 BBR，3 MB/s、往返约 45 ms、丢包 3%）上，静止 20 秒后再动的第 1 秒由约 130–220 提高到 850–950 KB/s，新连接由约 110–250 提高到 1010–1170 KB/s。
+- 静止后变慢的原因：静止时只有零星小包，丢包后 BBR 记的带宽可降到十分之一以下，再动后要数秒才恢复。
+- 弱信号时（约 0.3 MB/s、往返约 517 ms）的一次测量中，iPad 重连过一次，测量超时停止，断线原因未确认。弱信号下断线变多时，先关闭重新测速再比较。
 
 ## V4：H.265 和零拷贝绘制
 
@@ -305,11 +332,12 @@ P4 加超低延迟，驱动 620.85.02。
 
 ### 下一步
 
-1. 在家把 iPad 和电脑连到同一网络，运行 `~/Documents/Claude/ifreerdp-v61/v61-step.sh`，测 120 帧：滚动的 `load_fps` 接近 120 表示已解锁，`fps` 为实际送出的帧率。V6 的脚本不能在 V6.1 上运行。Metal last 只覆盖提交至呈现。若要严格比较原生触控 V1 和 V2，需补做 V1 同条件采样。
+1. 在家把 iPad 和电脑连到同一网络，运行 `~/Documents/Claude/ifreerdp-v63/v63-step.sh`，测 120 帧：滚动的 `load_fps` 接近 120 表示已解锁，`fps` 为实际送出的帧率。各版的脚本只能在该版或上一版上运行。Metal last 只覆盖提交至呈现。若要严格比较原生触控 V1 和 V2，需补做 V1 同条件采样。
 2. 一次只改一个变量，在同一连接内交替开关，至少四轮，比较 P95 延迟、排队恢复时间、流量、清晰度和重连稳定性。确保 NVENC、触控、单光标、剪贴板及隐私保护无回归。没有可重复收益时保留当前版本。
 3. 测量前确认桌面已解锁、iFreeRDP 在前台且下行流量在增长。曾有一次 A/B 全程没有画面传输，八轮数据全部无效。
 4. 切换脚本等待连接断开和隐私标记清除后才重启服务，曾等待约 9 分钟，具体条件未确认。应在日志中写明正在等待的条件。
 5. 先完成 V3.5 的局域网画质验证，再查明拖动时 P95 延迟变差是否可重复。连续滚动的延迟仍由每帧传输量决定，V4 约为 240 KB，继续缩短编码时间收益有限。
-6. 暂缓独立 UDP 和 FEC：公司网络约 182 MB 的传输中 TCP 重传约为 0。
+6. 暂缓独立 UDP 和 FEC：蜂窝热点上的 TCP 重传平时约为 0。信号差时两次 34 秒测量的重传为 7.62% 和 0.48%，13 次超过 0.25 秒的停顿中有 9 次几乎没有重传，是线路暂时不通，换成 UDP 也无法改善。重传经常超过 1%–2%，而且停顿多数伴随重传时再考虑。
+7. 弱信号下用 `~/Documents/Claude/ifreerdp-v63/resume.py 输出目录` 验证重新测速，约 2 分钟，只有“记低了”的轮次能说明效果。
 
 可参考 [Selkies 的拥塞控制](https://github.com/selkies-project/selkies)、[KRdp 的 VideoStream](https://invent.kde.org/plasma/krdp) 和 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/index.html)，复用代码前核对许可证。基线脚本、探针和结果留在本机 `~/Documents/Claude/ifreerdp-phase2/`。
