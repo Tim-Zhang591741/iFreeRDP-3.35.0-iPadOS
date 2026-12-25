@@ -1,18 +1,20 @@
 # iFreeRDP 交接与下一步优化
 
-更新于 2026-12-24。**当前版本为已装机的 iPad V5.2 和 Fedora 用户级 grd-v52 服务（V5.2）。V6 的应用由分支 `build/ipados-v6` 构建，服务端安装脚本在本机，两端都尚未装机。** 服务端回滚点依次为 grd-v51、grd-v5、grd-v4 或 grd-v41、grd-v35、grd-v3 和 grd-flow，客户端回滚点为 V4 和 V2。各版的行为见下文“版本概要”，V4 及更早的对照数据在后面各节。
+更新于 2026-12-25。**当前版本为已装机的 iPad V6.1 和 Fedora 用户级 grd-v61 服务（V6.1）。** 服务端回滚点依次为 grd-v6、grd-v52、grd-v51、grd-v5、grd-v4 或 grd-v41、grd-v35、grd-v3 和 grd-flow，客户端回滚点为 V6、V5.2、V4 和 V2。各版的行为见下文“版本概要”，V4 及更早的对照数据在后面各节。
 
 ## 从哪里继续
 
 | 版本 | 代码和构建 | 用途 |
 |---|---|---|
-| V5.2 | [34cc00f](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/commit/34cc00f248afff5eb7ac67d7befa5dd860d769a4) · [成功构建](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/actions/runs/51504410645) | 当前安装版，分支 `build/ipados-v52` |
+| V6.1 | [4f328cb](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/commit/4f328cb9c383fed2983596b5469b39f888e84467) · [成功构建](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/actions/runs/51715995903) | 当前安装版，分支 `build/ipados-v61` |
+| V6 | [e3698e5](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/commit/e3698e5b23eb3f61e6e44d28ad76af96f47f674b) · [成功构建](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/actions/runs/51535380984) | 客户端回滚点，分支 `build/ipados-v6` |
+| V5.2 | [34cc00f](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/commit/34cc00f248afff5eb7ac67d7befa5dd860d769a4) · [成功构建](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/actions/runs/51504410645) | 客户端回滚点，分支 `build/ipados-v52` |
 | V4 | [d07ae90](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/commit/d07ae904e7ef4bf242d6b9a6805aa94f69d7e687) · [成功构建](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/actions/runs/51297702717) | 客户端回滚点，分支 `build/ipados-v4-hevc` |
 | V2 | [2e8e9de](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/commit/2e8e9def0b6880225e54f5235ed18832ae4bfe1e) · [成功构建](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/actions/runs/51228423801) | 客户端回滚点，分支 `build/ipados-v2-resume` |
 | 原生触控 V1 | [771d57a](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/commit/771d57adf816e959ee85a714eefc7b83b80d8247) · [成功构建](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/actions/runs/51219741869) | 更早的客户端回滚点，分支 `build/ipados-native-touch` |
 | 早期 H.264 版 | [bd273cb](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/commit/bd273cb42742237b08696c64ec5f48d66dc02854) · [成功构建](https://github.com/Tim-Zhang591741/iFreeRDP-3.35.0-iPadOS/actions/runs/51022534963) | 09:20 的网络对照样本，尚未加入 RDPEI |
 
-- 仓库存放构建脚本和累计补丁。在上述 V5.2 提交基础上新开分支，避免从默认分支丢失定制改动。修改前先查 GitHub 上游和已有实现。
+- 仓库存放构建脚本和累计补丁。在上述 V6.1 提交基础上新开分支，避免从默认分支丢失定制改动。修改前先查 GitHub 上游和已有实现。
 - [工作流](.github/workflows/build-ipados-ipa.yml) 拉取 [FreeRDP 3.35.0](https://github.com/FreeRDP/FreeRDP/tree/61927fa6a2a2176434cf9135bb70a0081da05e48)，应用 [累计补丁](patches/ifreerdp-3.35.0-ipados-h264-2752x2064.patch)，使用 Xcode 编译 ARM64，再由 [打包脚本](scripts/package_and_verify_ipa.sh) 检查并生成 SideStore IPA。修改后从干净上游重新执行 git apply --check 和实际应用，确认无遗漏。推送到 build/** 将触发构建，只改文档时在提交信息中加 `[skip ci]`。
 - 原始 IPA 的 SHA-256：V4 为 `dfe12a174444d7b8995f543cd4ba840e9e60099947a9caa86b42aa2e487dd2cf`，V2 为 `4b9bbd695e887366611ae387f4b584541db4742e8731150bd9129d474579fa91`。校验对象为 SideStore 重签名前的 IPA。Actions 产物保留 30 天，过期可按固定提交重建。各版应用标识相同，回退时直接覆盖安装旧版，不要先删除应用，以保留书签和连接配置。签名时若下载描述文件超时，换网络重试即可，与 IPA 无关。
 
@@ -68,8 +70,8 @@ gdctl show
 journalctl --user -b -u "$unit" --no-pager | grep -E 'RDP.Flow|NVENC|embedded cursor|CapsAdvertise|RDP.INPUT' | tail
 ```
 
-- 当前目录为 `~/.local/libexec/grd-v52/`，服务覆盖文件为 `~/.config/systemd/user/gnome-remote-desktop.service.d/99-v52.conf`。
-- 启动时检查 RPM 版本和候选程序，不通过就交给上一版的启动脚本。异常退出会写入 `disabled` 标记，下次启动使用上一版。因此不要删除 `~/.local/libexec/` 下的 `grd-v52/`、`grd-v51/`、`grd-v5/`、`grd-v41/`、`grd-v4/`、`grd-v35/`、`grd-v3/`、`grd-flow/`，以及对应的 `99-v52.conf`、`99-v51.conf`、`99-v5.conf`、`99-v41.conf`、`98-v4.conf`、`97-v35.conf`、`96-v3.conf` 和 `95-flow.conf`。系统升级 gnome-remote-desktop 或 freerdp-libs 后这些版本会自动停用，需按新版本重建。
+- 当前目录为 `~/.local/libexec/grd-v61/`，服务覆盖文件为 `~/.config/systemd/user/gnome-remote-desktop.service.d/99-v61.conf`。
+- 启动时检查 RPM 版本和候选程序，不通过就交给上一版的启动脚本。异常退出会写入 `disabled` 标记，下次启动使用上一版。因此不要删除 `~/.local/libexec/` 下的 `grd-v61/`、`grd-v6/`、`grd-v52/`、`grd-v51/`、`grd-v5/`、`grd-v41/`、`grd-v4/`、`grd-v35/`、`grd-v3/`、`grd-flow/`，以及对应的 `99-v61.conf`、`99-v6.conf`、`99-v52.conf`、`99-v51.conf`、`99-v5.conf`、`99-v41.conf`、`98-v4.conf`、`97-v35.conf`、`96-v3.conf` 和 `95-flow.conf`。系统升级 gnome-remote-desktop 或 freerdp-libs 后这些版本会自动停用，需按新版本重建。
 - V5 起每版在 `~/Documents/Claude/ifreerdp-<版本>/` 下有 `<版本>-step.sh`（安装、检查和测量）、`<版本>-back.sh`（回到上一版）、`deploy/` 和 `source/`（补丁、说明和测试）。逐版回退：先运行当前版的 back 脚本，再断开 iPad 约 15 秒。
 - 从 V4 回到 V3.5：运行 `~/Documents/Claude/ifreerdp-v4/v4-back.sh` 或 `~/.local/libexec/grd-v4/rollback`，再断开 iPad 约 15 秒。iPad 应用不用更换，连接 V3.5 时使用 H.264。
 - 从 V3.5 回到 V3：先按上一条回到 V3.5，再运行 `~/Documents/Claude/ifreerdp-v3.5/v35-back.sh` 或 `~/.local/libexec/grd-v35/rollback`，再断开 iPad 约 15 秒。
@@ -86,13 +88,20 @@ journalctl --user -b -u "$unit" --no-pager | grep -E 'RDP.Flow|NVENC|embedded cu
 - **V5（服务端）**：检测滚动并提示编码器，加快大幅变化时的恢复和停手后的补清晰，按确认延迟使用 2–4 帧在途。
 - **V5.1（服务端）**：编码器记住最多 4 张画面，切回时几乎不用重发；画面在显存内直接编码；突然出现的新内容单独选择画质。
 - **V5.2（两端）**：AV1 编解码，不可用时依次退到 H.265、H.264；大跳后的大帧先降低画质再补清晰；首次进入使用最高画质；修复剪贴板乱码、重复记录和大段文字；增加麦克风开关。
-- **V6（两端，尚未装机）**：
+- **V6（两端）**：
   - 颜色转换四舍五入，iPad 按亮度还原每个像素的颜色，彩色文字边缘更清楚。
   - 较慢线路上，整屏新内容分 6 块送出，从鼠标附近开始。
   - 触控板按像素滚动，支持横向和惯性。
-  - 书签的 Advanced Settings 增加 Instant Scrolling (Beta)，默认关闭：手指一动先在本地移动画面，再由电脑的画面校正。
+  - 书签的 Advanced Settings 增加 Instant Scrolling (Beta)，默认关闭：手指一动先在本地移动画面，再由电脑的画面校正。真机上滚动时大量画面错乱，不再开发，应保持关闭。
   - 修复锁屏后进入时画面变糊。
   - iPad 和电脑在同一网络时解锁 120 帧，否则锁定 60 帧。隐私保护程序的虚拟屏为此增加 120 Hz 模式，默认仍为 60 Hz。
+
+- **V6.1（两端）**：
+  - AV1 连接时编码器记住最多 6 张画面，按显卡上限减少，少于 4 张时不用。H.265 仍为 4 张，更多会提高要求的解码等级。
+  - 书签的 Advanced Settings 增加 Smooth Scrolling，默认打开。关闭后触控板和鼠标滚轮按整格滚动，只支持上下方向，没有惯性，Instant Scrolling 也不起作用。改动在下次连接时生效。
+  - 超过 50 ms 没有绘制时，新画面到了就画，连续的画面仍按屏幕刷新的节奏画。
+  - 画面需要先转换才能显示时，同一帧只转换一次。
+  - Stats 增加一行 `Shown after`，显示两种绘制方式从解码完到显示的平均时间。
 
 ### V5.2 公司网络实测
 
@@ -102,7 +111,34 @@ journalctl --user -b -u "$unit" --no-pager | grep -E 'RDP.Flow|NVENC|embedded cu
 
 - 离线实验：文字边缘的色差降低约 85–90%，数据量变化在 1% 以内。分块的总数据量变化为 −14% 到 +6%，编码器为 libaom，不是显卡。
 - 在无界面的 GNOME 中用真实服务端和 FreeRDP 客户端测试：同一网络时约 107–117 帧，离开后回到 60 帧，44 次重建画面流后连接未断。
-- 尚未验证：iPad 应用的真机效果、显卡上的新颜色转换（安装脚本会先自动核对，不通过就使用系统自带的）、真机 120 帧。
+- 真机确认：显卡上的新颜色转换与标准结果逐字节相同，画面和颜色正常，锁屏解锁后不再变糊，测量时没有花屏。
+- 尚未验证：真机 120 帧，需要两台设备在同一网络。
+
+### V6 公司网络实测
+
+2026-12-24 经 Tailscale，最短往返约 19 ms，同一连接内交替打开和关闭分块，共两次，每次两轮。
+
+- 第一次 8 页中 6 页分块：新页面首次看到内容的中位数为 256 → 136 ms，整页到齐为 256 → 287 ms，数据为 945 → 893 KB。
+- 第二次估计的线路速度更高，8 页中只有 2 页分块，首次看到内容为 152 → 137 ms。预计 0.1 秒内能传完的页面不分块。
+- 滚动 59–60 fps，每帧约 18 KB，QP 18，与 V5.2 相同。带大跳的滚动为 44–45 fps，V5.2 为 33 fps，两次测量的网络不同，不能全部归因于 V6。
+- 切回看过的页面 4 次都被认出，只需 5–10 KB。
+
+### V6.1 公司网络实测
+
+2026-12-25 经 Tailscale，最短往返约 19 ms。先测 V6 一轮，切换后测 V6.1 两轮，表中为各页的中位数。负载为五个页面依次打开，再按同样顺序切回两遍，V6 只记 4 张时每次都刚好忘掉下一页。只在两三个窗口间切换时，两版差别不大。
+
+| 切回看过的页面 | V6 | V6.1 |
+|---|---:|---:|
+| 认出的次数 | 0/10 | 20/20 |
+| 数据，KB | 1123 | 25 |
+| 首次看到内容，ms | 112 | 52 |
+| 画面完全清晰，ms | 402 | 52 |
+
+- 滚动 58 → 59 fps，每帧 18.3 → 17.7 KB，QP 均为 18。第一次打开的页面没有变化。
+- 拖动每帧 18.0 → 13.7 KB，原因未查明，不能归因于 V6.1。
+- iPad 的 Stats：停顿后立即绘制平均 17.1 ms（344 张），按刷新节奏绘制 18.8 ms（1530 张）。两组画面的情形不同，1.7 ms 不是严格对照的收益。
+- 真机确认：滚动开关和日常使用正常，测量时没有花屏。
+- 已知问题：Stats 的标签最多显示 6 行，最后的 Drawable 行显示不出来，需把 `RDPSessionViewController.m` 中的 `setNumberOfLines` 改为 7。
 
 ## V4：H.265 和零拷贝绘制
 
@@ -269,7 +305,7 @@ P4 加超低延迟，驱动 620.85.02。
 
 ### 下一步
 
-1. 安装 V6 应用，运行 `~/Documents/Claude/ifreerdp-v6/v6-step.sh`，在公司测分块，在家测 120 帧。Metal last 只覆盖提交至呈现。若要严格比较原生触控 V1 和 V2，需补做 V1 同条件采样。
+1. 在家把 iPad 和电脑连到同一网络，运行 `~/Documents/Claude/ifreerdp-v61/v61-step.sh`，测 120 帧：滚动的 `load_fps` 接近 120 表示已解锁，`fps` 为实际送出的帧率。V6 的脚本不能在 V6.1 上运行。Metal last 只覆盖提交至呈现。若要严格比较原生触控 V1 和 V2，需补做 V1 同条件采样。
 2. 一次只改一个变量，在同一连接内交替开关，至少四轮，比较 P95 延迟、排队恢复时间、流量、清晰度和重连稳定性。确保 NVENC、触控、单光标、剪贴板及隐私保护无回归。没有可重复收益时保留当前版本。
 3. 测量前确认桌面已解锁、iFreeRDP 在前台且下行流量在增长。曾有一次 A/B 全程没有画面传输，八轮数据全部无效。
 4. 切换脚本等待连接断开和隐私标记清除后才重启服务，曾等待约 9 分钟，具体条件未确认。应在日志中写明正在等待的条件。
