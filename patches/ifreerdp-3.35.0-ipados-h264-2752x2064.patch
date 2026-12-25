@@ -255,21 +255,23 @@ index ed1cc51..38ac1bd 100644
  		if ((capsSet.flags & RDPGFX_CAPS_FLAG_HEVC_ENABLE) != 0)
  		{
 diff --git a/client/iOS/CMakeLists.txt b/client/iOS/CMakeLists.txt
-index 0e90f9d..d93faa0 100644
+index 0e90f9d..cfb0644 100644
 --- a/client/iOS/CMakeLists.txt
 +++ b/client/iOS/CMakeLists.txt
-@@ -137,6 +137,10 @@ set(SRCS
+@@ -137,6 +137,12 @@ set(SRCS
      main.m
      Misc/Reachability.h
      Misc/Reachability.m
 +    Misc/EdgePlacement.c
 +    Misc/EdgePlacement.h
++    Misc/PointerTracking.c
++    Misc/PointerTracking.h
 +    Misc/ScrollPrediction.c
 +    Misc/ScrollPrediction.h
      Misc/SFHFKeychainUtils.h
      Misc/SFHFKeychainUtils.m
      Misc/TSXTypes.h
-@@ -176,8 +180,8 @@ set(SRCS
+@@ -176,8 +182,8 @@ set(SRCS
      Views/RDPKeyboardToolbarView.m
      Views/RDPOverlayStyle.h
      Views/RDPOverlayStyle.m
@@ -280,7 +282,7 @@ index 0e90f9d..d93faa0 100644
      Views/RDPSessionView.h
      Views/RDPSessionView.m
      Views/SessionTableCell.h
-@@ -251,6 +255,9 @@ source_group(
+@@ -251,6 +257,9 @@ source_group(
  # import libraries
  find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
  find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
@@ -290,7 +292,7 @@ index 0e90f9d..d93faa0 100644
  find_library(SECURITY_FRAMEWORK Security REQUIRED)
  find_library(UIKIT_FRAMEWORK UIKit REQUIRED)
  find_library(SYSTEMCONFIGURATION_FRAMEWORK SystemConfiguration REQUIRED)
-@@ -262,6 +269,9 @@ find_library(GAMECONTROLLER_FRAMEWORK GameController REQUIRED)
+@@ -262,6 +271,9 @@ find_library(GAMECONTROLLER_FRAMEWORK GameController REQUIRED)
  set(EXTRA_LIBS
      ${FOUNDATION_FRAMEWORK}
      ${COREGRAPHICS_FRAMEWORK}
@@ -301,7 +303,7 @@ index 0e90f9d..d93faa0 100644
      ${QUARTZCORE_FRAMEWORK}
      ${SECURITY_FRAMEWORK}
 diff --git a/client/iOS/Controllers/AdvancedBookmarkEditorController.m b/client/iOS/Controllers/AdvancedBookmarkEditorController.m
-index 1df4fea..2eca16f 100644
+index 1df4fea..b718290 100644
 --- a/client/iOS/Controllers/AdvancedBookmarkEditorController.m
 +++ b/client/iOS/Controllers/AdvancedBookmarkEditorController.m
 @@ -71,7 +71,7 @@
@@ -309,21 +311,22 @@ index 1df4fea..2eca16f 100644
  	{
  		case SECTION_ADVANCED_SETTINGS: // advanced settings
 -			return 9;
-+			return 12;
++			return 13;
  		default:
  			break;
  	}
-@@ -126,6 +126,9 @@
+@@ -126,6 +126,10 @@
  					cellType = TableCellIdentifierText;
  					break;
  				case 8: // console mode
 +				case 9: // microphone
 +				case 10: // instant scrolling
 +				case 11: // smooth scrolling
++				case 12: // local pointer
  					cellType = TableCellIdentifierYesNo;
  					break;
  				default:
-@@ -271,6 +274,44 @@
+@@ -271,6 +275,56 @@
  			            forControlEvents:UIControlEventValueChanged];
  			break;
  		}
@@ -365,10 +368,22 @@ index 1df4fea..2eca16f 100644
 +			            forControlEvents:UIControlEventValueChanged];
 +			break;
 +		}
++		case 12:
++		{
++			EditFlagTableViewCell *flagCell = (EditFlagTableViewCell *)cell;
++			[flagCell setTitle:NSLocalizedString(@"Local Pointer",
++			                                     @"'Local Pointer': Bookmark pointer settings")];
++			[[flagCell toggle] setTag:GET_TAG_FROM_PATH(indexPath)];
++			[[flagCell toggle] setOn:[_params boolForKey:@"local_pointer" defaultValue:YES]];
++			[[flagCell toggle] addTarget:self
++			                      action:@selector(toggleSettingValue:)
++			            forControlEvents:UIControlEventValueChanged];
++			break;
++		}
  		default:
  			NSLog(@"Invalid row index in settings table!");
  			break;
-@@ -391,6 +432,18 @@
+@@ -391,6 +445,22 @@
  			[_params setBool:[valueSwitch isOn] forKey:@"console"];
  			break;
  
@@ -384,11 +399,15 @@ index 1df4fea..2eca16f 100644
 +			[_params setBool:[valueSwitch isOn] forKey:@"smooth_scrolling"];
 +			break;
 +
++		case GET_TAG(SECTION_ADVANCED_SETTINGS, 12):
++			[_params setBool:[valueSwitch isOn] forKey:@"local_pointer"];
++			break;
++
  		default:
  			break;
  	}
 diff --git a/client/iOS/Controllers/RDPSessionViewController.h b/client/iOS/Controllers/RDPSessionViewController.h
-index dd9cff2..020fedf 100644
+index dd9cff2..6066ca1 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.h
 +++ b/client/iOS/Controllers/RDPSessionViewController.h
 @@ -15,6 +15,14 @@
@@ -418,7 +437,15 @@ index dd9cff2..020fedf 100644
  
  	// dummy text field used to display the keyboard
  	IBOutlet UITextField *_dummy_textfield;
-@@ -79,8 +86,32 @@
+@@ -76,11 +83,40 @@
+ 	BOOL _mouse_drag_active;
+ 	BOOL _pointer_is_indirect;
+ 
++	// where the pointer of the device is, while the remote desktop has its cursor somewhere else
++	CGPoint _pointer_view_position;
++	BOOL _has_pointer_view_position;
++	BOOL _cursor_is_detached;
++
  	// last local clipboard change already sent to the server
  	NSInteger _pasteboard_change_count;
  
@@ -452,10 +479,10 @@ index dd9cff2..020fedf 100644
  
  - (id)initWithNibName:(NSString *)nibNameOrNil
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index e16ddee..eccc3bb 100644
+index e16ddee..530df91 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
-@@ -10,20 +10,27 @@
+@@ -10,20 +10,29 @@
  
  #import <QuartzCore/QuartzCore.h>
  #import <GameController/GameController.h>
@@ -463,6 +490,8 @@ index e16ddee..eccc3bb 100644
  #import "RDPSessionViewController.h"
 -#import "RDPSessionToolbar.h"
 -#import "RDPOverlayStyle.h"
++#import "RDPCursor.h"
++#import "PointerTracking.h"
  #import "RDPKeyboard.h"
  #import "Utils.h"
  #import "Toast+UIView.h"
@@ -488,9 +517,11 @@ index e16ddee..eccc3bb 100644
  - (void)initGestureRecognizers;
  - (void)suspendSession;
  - (void)fitSessionViewToViewport;
-@@ -48,11 +55,45 @@
+@@ -47,12 +56,47 @@
+ - (CGPoint)currentCursorViewPosition;
  - (void)moveCursorByViewportDelta:(CGPoint)delta;
  - (void)moveCursorToSessionViewPosition:(CGPoint)position;
++- (void)moveCursorWithPointer:(UIGestureRecognizer *)gesture;
  - (void)sendMouseButtonEvent:(int)event;
 +- (void)scrollByPoints:(CGPoint)points;
 +- (void)startScrollInertiaWithVelocity:(CGPoint)velocity;
@@ -534,7 +565,7 @@ index e16ddee..eccc3bb 100644
  @end
  
  // dummy text field
-@@ -90,8 +131,6 @@
+@@ -90,8 +134,6 @@
  		_sent_text = [@"" retain];
  		_last_session_viewport_size = CGSizeZero;
  
@@ -543,7 +574,7 @@ index e16ddee..eccc3bb 100644
  		_cursor_view_position = CGPointZero;
  		_last_mouse_pan_location = CGPointZero;
  		_has_cursor_view_position = NO;
-@@ -100,6 +139,14 @@
+@@ -100,6 +142,14 @@
  		_long_press_active = NO;
  		_mouse_drag_active = NO;
  		_pointer_is_indirect = NO;
@@ -558,7 +589,7 @@ index e16ddee..eccc3bb 100644
  	}
  
  	return self;
-@@ -111,21 +158,23 @@
+@@ -111,21 +161,23 @@
  	// load default view and set background color and resizing mask
  	[super loadView];
  
@@ -597,7 +628,7 @@ index e16ddee..eccc3bb 100644
  
  	// init keyboard toolbar
  	_keyboard_toolbar = [[RDPKeyboardToolbarView alloc] initWithTarget:self];
-@@ -148,10 +197,15 @@
+@@ -148,10 +200,15 @@
  
  	// init gesture recognizers
  	[self initGestureRecognizers];
@@ -617,7 +648,7 @@ index e16ddee..eccc3bb 100644
  }
  
  // Implement viewDidLoad to do additional setup after loading the view, typically from a nib.
-@@ -189,6 +243,9 @@
+@@ -189,6 +246,9 @@
  	}
  	else
  		[self centerSessionViewInViewport];
@@ -627,7 +658,7 @@ index e16ddee..eccc3bb 100644
  }
  
  - (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)interfaceOrientation
-@@ -288,6 +345,8 @@
+@@ -288,6 +348,8 @@
  - (void)viewWillDisappear:(BOOL)animated
  {
  	[super viewWillDisappear:animated];
@@ -636,7 +667,7 @@ index e16ddee..eccc3bb 100644
  	if (_mouse_drag_active)
  		[self sendMouseButtonEvent:GetLeftMouseButtonClickEvent(NO)];
  	_mouse_drag_active = NO;
-@@ -304,8 +363,9 @@
+@@ -304,8 +366,9 @@
  	// reset all modifier keys on rdp keyboard
  	[[RDPKeyboard getSharedRDPKeyboard] reset];
  
@@ -648,7 +679,7 @@ index e16ddee..eccc3bb 100644
  	[_dummy_textfield resignFirstResponder];
  }
  
-@@ -313,13 +373,17 @@
+@@ -313,13 +376,17 @@
  {
  	// remove any observers
  	[[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -666,7 +697,7 @@ index e16ddee..eccc3bb 100644
  	[_session release];
  	[super dealloc];
  }
-@@ -448,6 +512,12 @@
+@@ -448,6 +515,12 @@
  
  #pragma mark - RDP keyboard handler
  
@@ -679,7 +710,7 @@ index e16ddee..eccc3bb 100644
  - (void)modifiersChangedForKeyboard:(RDPKeyboard *)keyboard
  {
  	[_keyboard_toolbar updateModifiersWithKeyboard:keyboard];
-@@ -472,6 +542,7 @@
+@@ -472,6 +545,7 @@
  
  - (void)sessionWillReconnect:(RDPSession *)session
  {
@@ -687,7 +718,7 @@ index e16ddee..eccc3bb 100644
  	(void)session;
  	[self showConnectingViewWithText:NSLocalizedString(
  	                                     @"Reconnecting",
-@@ -481,6 +552,8 @@
+@@ -481,6 +555,8 @@
  - (void)sessionDidReconnect:(RDPSession *)session
  {
  	(void)session;
@@ -696,7 +727,7 @@ index e16ddee..eccc3bb 100644
  	[self hideConnectingView];
  }
  
-@@ -519,11 +592,19 @@
+@@ -519,11 +595,19 @@
  	                                           object:nil];
  	[self hardwareKeyboardChanged:nil];
  
@@ -717,7 +748,7 @@ index e16ddee..eccc3bb 100644
  	[self localClipboardChanged:nil];
  
  	// ios can suspends the app soon after it switched to the background and may then take its
-@@ -541,7 +622,7 @@
+@@ -541,7 +625,7 @@
  
  	// not on every bitmap change: with dynamic resolution that happens whenever the view resizes
  	[_session setToolbarVisible:YES];
@@ -726,7 +757,7 @@ index e16ddee..eccc3bb 100644
  
  	// check if session settings changed ...
  	// The 2nd width check is to ignore changes in resolution settings due to the RDVH display bug
-@@ -567,8 +648,21 @@
+@@ -567,8 +651,21 @@
  	}
  }
  
@@ -748,7 +779,7 @@ index e16ddee..eccc3bb 100644
  }
  
  - (void)sessionDidDisconnect:(RDPSession *)session
-@@ -576,6 +670,7 @@
+@@ -576,6 +673,7 @@
  	[self hideConnectingView];
  	[self endBackgroundTask];
  	[self cancelRemoteResize];
@@ -756,7 +787,7 @@ index e16ddee..eccc3bb 100644
  
  	// return to bookmark list
  	[[self navigationController] popViewControllerAnimated:YES];
-@@ -583,6 +678,7 @@
+@@ -583,6 +681,7 @@
  
  - (void)sessionBitmapContextWillChange:(RDPSession *)session
  {
@@ -764,7 +795,7 @@ index e16ddee..eccc3bb 100644
  	[_session_view prepareForBitmapContextChange];
  
  	// calc new view frame
-@@ -593,7 +689,7 @@
+@@ -593,10 +692,13 @@
  
  	// set session view to its native (remote) size and update content size
  	[_session_scrollview setZoomScale:1.0];
@@ -773,7 +804,13 @@ index e16ddee..eccc3bb 100644
  	[_session_scrollview setContentSize:view_rect.size];
  	_has_cursor_view_position = NO;
  	_has_user_moved_cursor = NO;
-@@ -606,7 +702,7 @@
++	_has_pointer_view_position = NO;
++	_cursor_is_detached = NO;
++	[_session_view forgetRemoteCursorPosition];
+ 	_last_session_viewport_size = CGSizeZero;
+ 	_requested_remote_size = CGSizeZero;
+ 	[self fitSessionViewToViewport];
+@@ -606,7 +708,7 @@
  {
  	// associate view with session
  	[_session_view setSession:session];
@@ -782,7 +819,7 @@ index e16ddee..eccc3bb 100644
  	if (!_has_cursor_view_position)
  		(void)[self currentCursorViewPosition];
  
-@@ -619,10 +715,15 @@
+@@ -619,10 +721,15 @@
  	[_session_view setNeedsDisplayInRemoteRect:rect];
  }
  
@@ -799,11 +836,32 @@ index e16ddee..eccc3bb 100644
  
  	if (!_has_user_moved_cursor &&
  	    (!_has_cursor_view_position || CGPointEqualToPoint(_cursor_view_position, CGPointZero)))
-@@ -644,29 +745,61 @@
+@@ -630,6 +737,19 @@
+ 		_has_cursor_view_position = NO;
+ 		(void)[self currentCursorViewPosition];
+ 	}
++	[_session_view setRemoteCursor:cursor];
++}
++
++- (void)sessionDidHideRemoteCursor:(RDPSession *)session
++{
++	(void)session;
++	[_session_view setRemoteCursor:nil];
++}
++
++- (void)sessionDidSetDefaultRemoteCursor:(RDPSession *)session
++{
++	(void)session;
++	[_session_view setRemoteCursor:[RDPCursor defaultCursor]];
+ }
+ 
+ - (void)session:(RDPSession *)session didMoveRemoteCursor:(CGPoint)position
+@@ -644,29 +764,63 @@
  
  	_cursor_view_position = viewPosition;
  	_has_cursor_view_position = YES;
--	[_session_view setRemoteCursorPosition:viewPosition];
++	_cursor_is_detached = YES;
+ 	[_session_view setRemoteCursorPosition:viewPosition];
  }
  
 -- (void)sessionDidHideRemoteCursor:(RDPSession *)session
@@ -870,7 +928,7 @@ index e16ddee..eccc3bb 100644
  }
  
  - (void)session:(RDPSession *)session requestsClipboardTextWithParams:(NSMutableDictionary *)params
-@@ -677,6 +810,18 @@
+@@ -677,6 +831,18 @@
  		[params setObject:text forKey:@"text"];
  }
  
@@ -889,7 +947,7 @@ index e16ddee..eccc3bb 100644
  - (void)session:(RDPSession *)session requestsAuthenticationWithParams:(NSMutableDictionary *)params
  {
  	// custom view --> stock UIAlertController
-@@ -981,17 +1126,34 @@
+@@ -981,17 +1147,34 @@
  
  - (void)localClipboardChanged:(NSNotification *)notification
  {
@@ -926,7 +984,7 @@ index e16ddee..eccc3bb 100644
  	// keeps the connection alive for a short visit to another app
  	// after a longer one the session will reconnect
  	[self endBackgroundTask];
-@@ -1004,6 +1166,24 @@
+@@ -1004,6 +1187,24 @@
  	[self cancelRemoteResize];
  }
  
@@ -951,19 +1009,47 @@ index e16ddee..eccc3bb 100644
  - (void)applicationWillEnterForeground:(NSNotification *)notification
  {
  	[self endBackgroundTask];
-@@ -1117,6 +1297,11 @@
+@@ -1018,14 +1219,14 @@
+ - (void)handleSingleTap:(UITapGestureRecognizer *)gesture
+ {
+ 	if (_pointer_is_indirect)
+-		[self moveCursorToSessionViewPosition:[gesture locationInView:_session_view]];
++		[self moveCursorWithPointer:gesture];
+ 	[self sendMouseButtonEvent:GetLeftMouseButtonClickEvent(YES)];
+ 	[self sendMouseButtonEvent:GetLeftMouseButtonClickEvent(NO)];
+ }
+ 
+ - (void)handleSecondaryTap:(UITapGestureRecognizer *)gesture
+ {
+-	[self moveCursorToSessionViewPosition:[gesture locationInView:_session_view]];
++	[self moveCursorWithPointer:gesture];
+ 	[self sendMouseButtonEvent:GetRightMouseButtonClickEvent(YES)];
+ 	[self sendMouseButtonEvent:GetRightMouseButtonClickEvent(NO)];
+ }
+@@ -1060,7 +1261,7 @@
+ 	// keep the left button pressed for the duration of the drag.
+ 	if (_pointer_is_indirect)
+ 	{
+-		[self moveCursorToSessionViewPosition:[gesture locationInView:_session_view]];
++		[self moveCursorWithPointer:gesture];
+ 
+ 		if ([gesture state] == UIGestureRecognizerStateBegan)
+ 		{
+@@ -1117,7 +1318,12 @@
  	    [gesture state] != UIGestureRecognizerStateChanged)
  		return;
  
+-	[self moveCursorToSessionViewPosition:[gesture locationInView:_session_view]];
 +	const CGPoint location = [gesture locationInView:_session_scrollview];
 +	if (hypot(location.x - _scroll_start_position.x, location.y - _scroll_start_position.y) >
 +	    SCROLL_STOP_DISTANCE)
 +		[self stopScrollInertia];
 +
- 	[self moveCursorToSessionViewPosition:[gesture locationInView:_session_view]];
++	[self moveCursorWithPointer:gesture];
  }
  
-@@ -1150,20 +1335,58 @@
+ - (void)handleDoubleLongPress:(UILongPressGestureRecognizer *)gesture
+@@ -1150,20 +1356,58 @@
  
  - (void)handleScroll:(UIPanGestureRecognizer *)gesture
  {
@@ -1030,7 +1116,7 @@ index e16ddee..eccc3bb 100644
  }
  
  - (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction
-@@ -1175,11 +1398,15 @@
+@@ -1175,11 +1419,15 @@
  - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
         shouldReceiveTouch:(UITouch *)touch
  {
@@ -1047,7 +1133,7 @@ index e16ddee..eccc3bb 100644
  	_pointer_is_indirect = ([touch type] == UITouchTypeIndirectPointer);
  
  	// the long press maps to a right-click / drag for touch input, which a connected
-@@ -1388,9 +1615,10 @@
+@@ -1388,9 +1636,10 @@
  	    sessionFrame.size.width <= 0.0f || sessionFrame.size.height <= 0.0f)
  		return;
  
@@ -1061,7 +1147,7 @@ index e16ddee..eccc3bb 100644
  
  	[_session_scrollview
  	    setContentSize:CGSizeMake(MAX(viewportSize.width, sessionFrame.size.width),
-@@ -1403,6 +1631,7 @@
+@@ -1403,6 +1652,7 @@
  	UIEdgeInsets inset = [_session_scrollview contentInset];
  	inset.bottom = overlap;
  	[_session_scrollview setContentInset:inset];
@@ -1069,7 +1155,7 @@ index e16ddee..eccc3bb 100644
  
  	CGPoint offset = [_session_scrollview contentOffset];
  	CGFloat viewportHeight = [_session_scrollview bounds].size.height;
-@@ -1424,45 +1653,12 @@
+@@ -1424,45 +1674,12 @@
  	[_session_scrollview setContentOffset:offset animated:YES];
  }
  
@@ -1120,7 +1206,7 @@ index e16ddee..eccc3bb 100644
  }
  
  - (void)initGestureRecognizers
-@@ -1509,20 +1705,27 @@
+@@ -1509,20 +1726,27 @@
  
  	// Mouse wheel and trackpad scrolling are forwarded as remote wheel events. Setting a
  	// scroll type mask lets this pan recognizer receive pointer scroll device events.
@@ -1154,7 +1240,7 @@ index e16ddee..eccc3bb 100644
  	UITapGestureRecognizer *single3FingersTapRecognizer = [[[UITapGestureRecognizer alloc]
  	    initWithTarget:self
  	            action:@selector(handleSingle3FingersTap:)] autorelease];
-@@ -1530,7 +1733,7 @@
+@@ -1530,7 +1754,7 @@
  	[single3FingersTapRecognizer setNumberOfTouchesRequired:3];
  	[singleTapRecognizer requireGestureRecognizerToFail:longPressRecognizer];
  
@@ -1163,7 +1249,7 @@ index e16ddee..eccc3bb 100644
  	[[_session_scrollview panGestureRecognizer] setMinimumNumberOfTouches:2];
  
  	// add gestures to scroll view
-@@ -1539,11 +1742,12 @@
+@@ -1539,7 +1763,8 @@
  	[_session_scrollview addGestureRecognizer:mousePanRecognizer];
  	[_session_scrollview addGestureRecognizer:hoverRecognizer];
  	[_session_scrollview addGestureRecognizer:secondaryTapRecognizer];
@@ -1173,12 +1259,7 @@ index e16ddee..eccc3bb 100644
  	[_session_scrollview addGestureRecognizer:doubleLongPressRecognizer];
  	[_session_scrollview addGestureRecognizer:single3FingersTapRecognizer];
  
--	// Hide the system pointer over the session so only the remote cursor is visible.
-+	// Keep the iPadOS pointer hidden over the embedded GNOME pointer.
- 	UIPointerInteraction *pointerInteraction =
- 	    [[[UIPointerInteraction alloc] initWithDelegate:self] autorelease];
- 	[_session_view addInteraction:pointerInteraction];
-@@ -1627,9 +1831,7 @@
+@@ -1627,9 +1852,7 @@
  		_cursor_view_position = CGPointMake(MAX(viewSize.width - 1.0, 0.0) * 0.5,
  		                                    MAX(viewSize.height - 1.0, 0.0) * 0.5);
  		_has_cursor_view_position = YES;
@@ -1188,25 +1269,43 @@ index e16ddee..eccc3bb 100644
  
  	return _cursor_view_position;
  }
-@@ -1648,8 +1850,6 @@
- 	_has_cursor_view_position = YES;
- 	_has_user_moved_cursor = YES;
+@@ -1662,21 +1885,119 @@
  
--	// Local prediction keeps the cursor responsive while the RDP event is in flight.
--	[_session_view setRemoteCursorPosition:position];
- 	[self handleMouseMoveForPosition:position];
- }
- 
-@@ -1660,23 +1860,88 @@
- 	_has_cursor_view_position = YES;
- 	_has_user_moved_cursor = YES;
- 
--	// Local prediction keeps the cursor responsive while the RDP event is in flight.
--	[_session_view setRemoteCursorPosition:position];
+ 	// Local prediction keeps the cursor responsive while the RDP event is in flight.
+ 	[_session_view setRemoteCursorPosition:position];
 -	[_session_view showRemoteCursor];
  	[self handleMouseMoveForPosition:position];
  }
  
++- (void)moveCursorWithPointer:(UIGestureRecognizer *)gesture
++{
++	const CGPoint location =
++	    [self clampedSessionViewCursorPosition:[gesture locationInView:_session_view]];
++	CGPoint position = location;
++	if (_cursor_is_detached)
++	{
++		const CGPoint cursor = [self currentCursorViewPosition];
++		const CGPoint previous = _has_pointer_view_position ? _pointer_view_position : location;
++		// a part of the session can be outside of the screen
++		const CGRect visible = [_session_scrollview convertRect:[_session_scrollview bounds]
++		                                                 toView:_session_view];
++		const CGPoint first = [self
++		    clampedSessionViewCursorPosition:CGPointMake(CGRectGetMinX(visible),
++		                                                 CGRectGetMinY(visible))];
++		const CGPoint last = [self
++		    clampedSessionViewCursorPosition:CGPointMake(CGRectGetMaxX(visible) - 1.0,
++		                                                 CGRectGetMaxY(visible) - 1.0)];
++		position.x =
++		    pointer_tracking_move(cursor.x, previous.x, location.x, first.x, last.x);
++		position.y =
++		    pointer_tracking_move(cursor.y, previous.y, location.y, first.y, last.y);
++		_cursor_is_detached = !CGPointEqualToPoint(position, location);
++	}
++	_pointer_view_position = location;
++	_has_pointer_view_position = YES;
++	[self moveCursorToSessionViewPosition:position];
++}
++
  - (void)sendMouseButtonEvent:(int)event
  {
 +	[self stopScrollInertia];
@@ -1214,6 +1313,7 @@ index e16ddee..eccc3bb 100644
  	// typed text can not be changed anymore.
  	[self commitTextInput];
  	CGPoint position = [self currentCursorViewPosition];
++	[_session_view setRemoteCursorPosition:position];
  	[_session sendInputEvent:[self eventDescriptorForMouseEvent:event position:position]];
  }
  
@@ -1267,8 +1367,9 @@ index e16ddee..eccc3bb 100644
 +
 +	_scroll_velocity = _scroll_axis == RDPScrollAxisHorizontal ? CGPointMake(speed, 0.0)
 +	                                                           : CGPointMake(0.0, speed);
-+	_scroll_start_position = [_session_view convertPoint:[self currentCursorViewPosition]
-+	                                              toView:_session_scrollview];
++	const CGPoint pointer =
++	    _has_pointer_view_position ? _pointer_view_position : [self currentCursorViewPosition];
++	_scroll_start_position = [_session_view convertPoint:pointer toView:_session_scrollview];
 +	_scroll_link =
 +	    [[CADisplayLink displayLinkWithTarget:self
 +	                                 selector:@selector(scrollInertiaDidFire:)] retain];
@@ -1290,7 +1391,7 @@ index e16ddee..eccc3bb 100644
  }
  
  - (BOOL)isKeyboardActive
-@@ -1718,4 +1983,79 @@
+@@ -1718,4 +2039,79 @@
  	                                         : (IsPad() ? 320.0 : 290.0);
  }
  
@@ -1371,10 +1472,10 @@ index e16ddee..eccc3bb 100644
 +
  @end
 diff --git a/client/iOS/Defaults.plist b/client/iOS/Defaults.plist
-index 63a1fdd..c828bce 100644
+index 63a1fdd..a1926bc 100644
 --- a/client/iOS/Defaults.plist
 +++ b/client/iOS/Defaults.plist
-@@ -73,6 +73,12 @@
+@@ -73,6 +73,14 @@
  		<string></string>
  		<key>console</key>
  		<false/>
@@ -1383,6 +1484,8 @@ index 63a1fdd..c828bce 100644
 +		<key>predict_scrolling</key>
 +		<false/>
 +		<key>smooth_scrolling</key>
++		<true/>
++		<key>local_pointer</key>
 +		<true/>
  		<key>enable_tsg_settings</key>
  		<false/>
@@ -2546,6 +2649,72 @@ index 0000000..8d46e07
 +void edge_placement_get_point(EdgePlacement placement, EdgeArea area, double *x, double *y);
 +
 +#endif /* IFREERDP_EDGE_PLACEMENT_H */
+diff --git a/client/iOS/Misc/PointerTracking.c b/client/iOS/Misc/PointerTracking.c
+new file mode 100644
+index 0000000..acb5ae7
+--- /dev/null
++++ b/client/iOS/Misc/PointerTracking.c
+@@ -0,0 +1,32 @@
++/*
++ Moves the remote cursor with the pointer of the device
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#include "PointerTracking.h"
++
++#include <math.h>
++
++// Closer than this, the pointer and the cursor are at the same place
++#define SAME_PLACE 2.0
++#define SLOWEST 0.5
++#define FASTEST 2.0
++
++double pointer_tracking_move(double cursor, double from, double to, double first, double last)
++{
++	from = fmin(fmax(from, first), last);
++	to = fmin(fmax(to, first), last);
++	cursor = fmin(fmax(cursor, first), last);
++	if (fabs(cursor - from) < SAME_PLACE)
++		return to;
++	if (to == from)
++		return cursor;
++
++	// Both should get to the end at the same time
++	const double end = to > from ? last : first;
++	const double speed = fmin(fmax((end - cursor) / (end - from), SLOWEST), FASTEST);
++	return fmin(fmax(cursor + (to - from) * speed, first), last);
++}
+diff --git a/client/iOS/Misc/PointerTracking.h b/client/iOS/Misc/PointerTracking.h
+new file mode 100644
+index 0000000..7e086e9
+--- /dev/null
++++ b/client/iOS/Misc/PointerTracking.h
+@@ -0,0 +1,22 @@
++/*
++ Moves the remote cursor with the pointer of the device
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#ifndef IFREERDP_POINTER_TRACKING_H
++#define IFREERDP_POINTER_TRACKING_H
++
++/*
++ The pointer of the device can not be moved by an app. When the remote desktop moved its cursor,
++ the two are at different places and the cursor continues from its own place.
++
++ Returns the new position of the cursor along one axis after the pointer moved between two
++ positions. The speed differs from the one of the pointer until both are at the same place again,
++ so that the cursor still gets to both ends of the range.
++ */
++double pointer_tracking_move(double cursor, double from, double to, double first, double last);
++
++#endif /* IFREERDP_POINTER_TRACKING_H */
 diff --git a/client/iOS/Misc/ScrollPrediction.c b/client/iOS/Misc/ScrollPrediction.c
 new file mode 100644
 index 0000000..2495ac0
@@ -3027,10 +3196,10 @@ index f49df81..6514edc 100644
 +
  @end
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index 44048ef..ae7766b 100644
+index 44048ef..408dd57 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
-@@ -12,6 +12,14 @@
+@@ -12,15 +12,41 @@
  #import "ios_freerdp_ui.h"
  #import "ios_freerdp_events.h"
  
@@ -3045,7 +3214,13 @@ index 44048ef..ae7766b 100644
  #import "RDPSession.h"
  #import "RDPCursor.h"
  #import "TSXTypes.h"
-@@ -21,6 +29,20 @@
+ #import "Bookmark.h"
+ #import "ConnectionParams.h"
+ 
++// Tells the server to leave the cursor out of the picture. It is the size of a cache that servers
++// do not use for cursors with 32 bits per pixel, and no other client announces this size.
++#define LOCAL_POINTER_COLOR_CACHE_SIZE 17
++
  NSString *TSXSessionDidDisconnectNotification = @"TSXSessionDidDisconnect";
  NSString *TSXSessionDidFailToConnectNotification = @"TSXSessionDidFailToConnect";
  
@@ -3066,7 +3241,7 @@ index 44048ef..ae7766b 100644
  @interface RDPSession (Private)
  - (void)runSession;
  - (void)runSessionFinished:(NSNumber *)result;
-@@ -100,6 +122,9 @@ static void freeArguments(int argc, char **argv)
+@@ -100,6 +126,9 @@ static void freeArguments(int argc, char **argv)
  	_toolbar_visible = YES;
  	_freerdp = ios_freerdp_new();
  	_ui_request_completed = [[NSCondition alloc] init];
@@ -3076,7 +3251,7 @@ index 44048ef..ae7766b 100644
  	BOOL connected_via_3g = ![bookmark conntectedViaWLAN];
  
  	if (!addArgument(&argc, &argv, "iFreeRDP"))
-@@ -162,24 +187,48 @@ static void freeArguments(int argc, char **argv)
+@@ -162,24 +191,48 @@ static void freeArguments(int argc, char **argv)
  			goto out_free;
  	}
  
@@ -3138,7 +3313,7 @@ index 44048ef..ae7766b 100644
  
  	if (!addArgument(&argc, &argv, "/cache:bitmap:on,glyph:on"))
  		goto out_free;
-@@ -244,6 +293,10 @@ static void freeArguments(int argc, char **argv)
+@@ -244,6 +297,10 @@ static void freeArguments(int argc, char **argv)
  			break;
  	}
  
@@ -3149,7 +3324,7 @@ index 44048ef..ae7766b 100644
  	// ts gateway settings
  	if ([_params boolForKey:@"enable_tsg_settings"])
  	{
-@@ -290,6 +343,10 @@ out_free:
+@@ -290,6 +347,10 @@ out_free:
  	[_params release];
  	[_ui_request_completed release];
  	ios_freerdp_free(_freerdp);
@@ -3160,7 +3335,18 @@ index 44048ef..ae7766b 100644
  	[super dealloc];
  }
  
-@@ -392,20 +449,46 @@ out_free:
+@@ -306,6 +367,10 @@ out_free:
+ 	// Set Screen Size to automatic if width or height are still 0
+ 	rdpSettings *settings = _freerdp->context->settings;
+ 
++	if ([_params boolForKey:@"local_pointer" defaultValue:YES])
++		(void)freerdp_settings_set_uint32(settings, FreeRDP_ColorPointerCacheSize,
++		                                  LOCAL_POINTER_COLOR_CACHE_SIZE);
++
+ 	if (freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth) == 0 ||
+ 	    freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) == 0)
+ 	{
+@@ -392,20 +457,46 @@ out_free:
  #pragma mark -
  #pragma mark Input events
  
@@ -3211,13 +3397,15 @@ index 44048ef..ae7766b 100644
  }
  
  - (void)sendMonitorLayoutWithSize:(CGSize)size
-@@ -420,10 +503,189 @@ out_free:
+@@ -420,10 +511,189 @@ out_free:
  #pragma mark -
  #pragma mark Server events (main thread)
  
 -- (void)setNeedsDisplayInRectAsValue:(NSValue *)rect_value
 +- (void)queueDamage:(CGRect)rect
-+{
+ {
+-	if ([[self delegate] respondsToSelector:@selector(session:needsRedrawInRect:)])
+-		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
 +	// Coalesce at the thread boundary, not just at the display link.
 +	@synchronized(self)
 +	{
@@ -3269,9 +3457,7 @@ index 44048ef..ae7766b 100644
 +             origin:(CGPoint)origin
 +              rects:(const RECTANGLE_16 *)rects
 +              count:(UINT32)count
- {
--	if ([[self delegate] respondsToSelector:@selector(session:needsRedrawInRect:)])
--		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
++{
 +	const OSType format = CVPixelBufferGetPixelFormatType(picture);
 +	if (!self.viewDrawsPictures || !CVPixelBufferGetIOSurface(picture) ||
 +	    (format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange &&
@@ -3404,7 +3590,7 @@ index 44048ef..ae7766b 100644
  }
  
  - (void)setRemoteCursor:(RDPCursor *)cursor
-@@ -456,9 +718,50 @@ out_free:
+@@ -456,9 +726,50 @@ out_free:
  		[[self delegate] session:self didChangeRemoteClipboardText:text];
  }
  
@@ -3455,7 +3641,7 @@ index 44048ef..ae7766b 100644
  - (UIImage *)getScreenshotWithSize:(CGSize)size
  {
  	NSAssert([self mfi]->bitmap_context != nil,
-@@ -469,6 +772,7 @@ out_free:
+@@ -469,6 +780,7 @@ out_free:
  	CGContextScaleCTM(UIGraphicsGetCurrentContext(), 1.0, -1.0);
  	CGContextDrawImage(UIGraphicsGetCurrentContext(), CGRectMake(0, 0, size.width, size.height),
  	                   cgImage);
@@ -3463,7 +3649,7 @@ index 44048ef..ae7766b 100644
  	UIImage *viewImage = UIGraphicsGetImageFromCurrentImageContext();
  	UIGraphicsEndImageContext();
  	CGImageRelease(cgImage);
-@@ -485,6 +789,194 @@ out_free:
+@@ -485,6 +797,194 @@ out_free:
  	return _name;
  }
  
@@ -3658,7 +3844,7 @@ index 44048ef..ae7766b 100644
  @end
  
  #pragma mark -
-@@ -588,6 +1080,7 @@ out_free:
+@@ -588,6 +1088,7 @@ out_free:
  
  - (void)sessionBitmapContextWillChange
  {
@@ -3666,7 +3852,7 @@ index 44048ef..ae7766b 100644
  	if ([[self delegate] respondsToSelector:@selector(sessionBitmapContextWillChange:)])
  		[[self delegate] sessionBitmapContextWillChange:self];
  }
-@@ -616,4 +1109,10 @@ out_free:
+@@ -616,4 +1117,10 @@ out_free:
  		[[self delegate] session:self requestsClipboardTextWithParams:params];
  }
  
@@ -3722,7 +3908,7 @@ index ce538a3..7074b11 100644
              <color red="0.0" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
          </systemColor>
 diff --git a/client/iOS/Resources/en.lproj/Localizable.strings b/client/iOS/Resources/en.lproj/Localizable.strings
-index 1ef6d90..baa2610 100644
+index 1ef6d90..95e2a2e 100644
 --- a/client/iOS/Resources/en.lproj/Localizable.strings
 +++ b/client/iOS/Resources/en.lproj/Localizable.strings
 @@ -82,6 +82,12 @@
@@ -3738,7 +3924,7 @@ index 1ef6d90..baa2610 100644
  /* 'Domain': Bookmark domain
     Credentials Input Domain hint */
  "Domain" = "Domain";
-@@ -132,9 +138,15 @@
+@@ -132,12 +138,21 @@
  /* Invert Scrolling UI setting */
  "Invert Scrolling" = "Invert Scrolling";
  
@@ -3754,7 +3940,13 @@ index 1ef6d90..baa2610 100644
  /* 'Label': Bookmark label */
  "Label" = "Label";
  
-@@ -148,6 +160,9 @@
++/* 'Local Pointer': Bookmark pointer settings */
++"Local Pointer" = "Local Pointer";
++
+ /* Login Button
+    TSX Connect login button */
+ "Login" = "Login";
+@@ -148,6 +163,9 @@
  /* Menu Animations performance setting */
  "Menu Animation" = "Menu Animation";
  
@@ -3764,7 +3956,7 @@ index 1ef6d90..baa2610 100644
  /* 'My Computers': section manual bookmarks header */
  "My Computers" = "My Computers";
  
-@@ -166,6 +181,9 @@
+@@ -166,6 +184,9 @@
  /* TSXConnect Online */
  "Online" = "Online";
  
@@ -3774,7 +3966,7 @@ index 1ef6d90..baa2610 100644
  /* Open link in browser (with link as parameter) */
  "Open [%@] in Browser?" = "Open [%@] in Browser?";
  
-@@ -219,11 +237,20 @@
+@@ -219,11 +240,20 @@
  /* Server Certificate Handling section title */
  "Server Certificate Handling" = "Server Certificate Handling";
  
@@ -3795,12 +3987,39 @@ index 1ef6d90..baa2610 100644
  /* Swap Mouse Button UI setting */
  "Swap Mouse Buttons" = "Swap Mouse Buttons";
  
+diff --git a/client/iOS/Views/RDPCursor.m b/client/iOS/Views/RDPCursor.m
+index d8a8920..2ca1726 100644
+--- a/client/iOS/Views/RDPCursor.m
++++ b/client/iOS/Views/RDPCursor.m
+@@ -29,12 +29,20 @@
+ 		return nil;
+ 	}
+ 
++	// GNOME sends colors that are already multiplied with alpha. Doing so again darkens the edges.
++	const unsigned char *pixels = bytes;
++	BOOL premultiplied = YES;
++	for (size_t i = 0; premultiplied && (i < width * height * 4); i += 4)
++		premultiplied = MAX(MAX(pixels[i], pixels[i + 1]), pixels[i + 2]) <= pixels[i + 3];
++	const CGImageAlphaInfo alpha =
++	    premultiplied ? kCGImageAlphaPremultipliedLast : kCGImageAlphaLast;
++
+ 	NSData *pixelData = [NSData dataWithBytes:bytes length:width * height * 4];
+ 	CGDataProviderRef provider = CGDataProviderCreateWithCFData((CFDataRef)pixelData);
+ 	CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+ 	CGImageRef imageRef = CGImageCreate(width, height, 8, 32, width * 4, colorSpace,
+-	                                    kCGBitmapByteOrderDefault | kCGImageAlphaLast, provider,
+-	                                    nullptr, NO, kCGRenderingIntentDefault);
++	                                    kCGBitmapByteOrderDefault | alpha, provider, nullptr, NO,
++	                                    kCGRenderingIntentDefault);
+ 
+ 	CGColorSpaceRelease(colorSpace);
+ 	CGDataProviderRelease(provider);
 diff --git a/client/iOS/Views/RDPSessionMenuView.h b/client/iOS/Views/RDPSessionMenuView.h
 new file mode 100644
-index 0000000..c98306d
+index 0000000..253be78
 --- /dev/null
 +++ b/client/iOS/Views/RDPSessionMenuView.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,52 @@
 +/*
 + Button of the session that opens a small menu and stays where it is dragged to
 +
@@ -3818,6 +4037,9 @@ index 0000000..c98306d
 +{
 +	id _target;
 +	UIView *_passthrough_view;
++
++	UIVisualEffectView *_background;
++	UIVisualEffect *_glass;
 +
 +	UIButton *_handle;
 +	UIButton *_keyboard_button;
@@ -3852,10 +4074,10 @@ index 0000000..c98306d
 +@end
 diff --git a/client/iOS/Views/RDPSessionMenuView.m b/client/iOS/Views/RDPSessionMenuView.m
 new file mode 100644
-index 0000000..3405208
+index 0000000..476851e
 --- /dev/null
 +++ b/client/iOS/Views/RDPSessionMenuView.m
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,353 @@
 +/*
 + Button of the session that opens a small menu and stays where it is dragged to
 +
@@ -3865,6 +4087,7 @@ index 0000000..3405208
 + */
 +
 +#import "RDPSessionMenuView.h"
++#import "RDPOverlayStyle.h"
 +
 +#define BUTTON_SIZE 44.0
 +#define CONFIRM_WIDTH 136.0
@@ -3889,6 +4112,17 @@ index 0000000..3405208
 +		return nil;
 +
 +	_target = target;
++
++	_background = [RDPCreateGlassCapsuleView() retain];
++	_glass = [[_background effect] retain];
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
++	if (@available(iOS 26.0, *))
++		[(UIGlassEffect *)_glass setInteractive:YES];
++#endif
++	[[[_background contentView] layer] setCornerRadius:BUTTON_SIZE / 2.0];
++	[[_background contentView] setClipsToBounds:YES];
++	[self addSubview:_background];
++
 +	_handle = [self addButtonWithImage:@"ellipsis"
 +	                             label:NSLocalizedString(@"Session Menu", @"Session menu button")
 +	                            action:@selector(toggleOpen:)];
@@ -3903,9 +4137,7 @@ index 0000000..3405208
 +	                       label:NSLocalizedString(@"Disconnect", @"Session menu item")
 +	                      action:@selector(chooseDisconnect:)];
 +
-+	[[self layer] setCornerRadius:BUTTON_SIZE / 2.0];
-+	[self setClipsToBounds:YES];
-+	[self setAlpha:0.0];
++	[self updateGlass];
 +
 +	UIPanGestureRecognizer *pan =
 +	    [[[UIPanGestureRecognizer alloc] initWithTarget:self
@@ -3926,6 +4158,13 @@ index 0000000..3405208
 +	return self;
 +}
 +
++- (void)dealloc
++{
++	[_background release];
++	[_glass release];
++	[super dealloc];
++}
++
 +- (UIButton *)addButtonWithImage:(NSString *)image label:(NSString *)label action:(SEL)action
 +{
 +	UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -3934,11 +4173,11 @@ index 0000000..3405208
 +	                                                    weight:UIImageSymbolWeightMedium];
 +	[button setImage:[UIImage systemImageNamed:image withConfiguration:configuration]
 +	        forState:UIControlStateNormal];
-+	[button setTintColor:[UIColor whiteColor]];
++	[button setTintColor:[UIColor labelColor]];
 +	[button setAccessibilityLabel:label];
 +	[button setExclusiveTouch:YES];
 +	[button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-+	[self addSubview:button];
++	[[_background contentView] addSubview:button];
 +	return button;
 +}
 +
@@ -3989,7 +4228,6 @@ index 0000000..3405208
 +	const CGFloat x = [self opensToTheRight] ? center.x - BUTTON_SIZE / 2.0
 +	                                         : center.x + BUTTON_SIZE / 2.0 - width;
 +	[self setFrame:CGRectMake(x, center.y - BUTTON_SIZE / 2.0, width, BUTTON_SIZE)];
-+	[self setBackgroundColor:[UIColor colorWithWhite:0.08 alpha:_open ? 0.85 : 0.55]];
 +	[self setNeedsLayout];
 +	[self layoutIfNeeded];
 +}
@@ -4010,6 +4248,9 @@ index 0000000..3405208
 +- (void)layoutSubviews
 +{
 +	[super layoutSubviews];
++
++	[_background setFrame:[self bounds]];
++	RDPUpdateGlassCapsuleCorners(_background);
 +
 +	// the handle keeps its place on the screen, the others follow it into the screen
 +	UIButton *const buttons[] = { _handle, _keyboard_button, _stats_button, _disconnect_button };
@@ -4036,6 +4277,7 @@ index 0000000..3405208
 +	             : nil
 +	    forState:UIControlStateNormal];
 +	[_disconnect_button setBackgroundColor:confirm ? [UIColor systemRedColor] : nil];
++	[_disconnect_button setTintColor:confirm ? [UIColor whiteColor] : [UIColor labelColor]];
 +	[_handle setAccessibilityValue:_open ? NSLocalizedString(@"Open", @"Session menu state") : nil];
 +}
 +
@@ -4051,6 +4293,14 @@ index 0000000..3405208
 +#pragma mark -
 +#pragma mark State
 +
++// Glass is not drawn correctly inside of a view that is partly transparent
++- (void)updateGlass
++{
++	[self setUserInteractionEnabled:_shown];
++	[_background setEffect:_shown ? _glass : nil];
++	[[_background contentView] setAlpha:_shown ? 1.0 : 0.0];
++}
++
 +- (void)setShown:(BOOL)shown
 +{
 +	if (_shown == shown)
@@ -4060,7 +4310,7 @@ index 0000000..3405208
 +		[self setOpen:NO];
 +	[UIView animateWithDuration:ANIMATION_DURATION
 +	                 animations:^{
-+		                 [self setAlpha:shown ? 1.0 : 0.0];
++		                 [self updateGlass];
 +	                 }];
 +}
 +
@@ -4250,18 +4500,10 @@ index e87d93d..0000000
 -
 -@end
 diff --git a/client/iOS/Views/RDPSessionView.h b/client/iOS/Views/RDPSessionView.h
-index 722bccc..b3cb524 100644
+index 722bccc..d91cbf8 100644
 --- a/client/iOS/Views/RDPSessionView.h
 +++ b/client/iOS/Views/RDPSessionView.h
-@@ -11,22 +11,27 @@
- #import <UIKit/UIKit.h>
- #import "RDPSession.h"
- 
--@class RDPCursor;
--
- @interface RDPSessionView : UIView
- {
- 	RDPSession *_session;
+@@ -19,14 +19,25 @@
  }
  
  @property(nonatomic, assign) BOOL hardwareKeyboardActive;
@@ -4271,11 +4513,6 @@ index 722bccc..b3cb524 100644
  - (void)setSession:(RDPSession *)session;
  - (void)prepareForBitmapContextChange;
  - (void)setNeedsDisplayInRemoteRect:(CGRect)rect;
--- (void)setRemoteCursor:(RDPCursor *)cursor;
--- (void)setRemoteCursorPosition:(CGPoint)position;
--- (void)showRemoteCursor;
--- (void)hideRemoteCursor;
--- (void)setDefaultRemoteCursor;
 +// the session has a new picture to draw
 +- (void)setNeedsDisplayForPicture;
 +// units of the wheel were sent with the pointer at position, on the desktop
@@ -4283,20 +4520,25 @@ index 722bccc..b3cb524 100644
 +// anything but scrolling may change what is on the desktop
 +- (void)stopScrollPrediction;
 +- (void)cancelRemoteTouches;
++// the cursor stays hidden until it has both an image and a position
+ - (void)setRemoteCursor:(RDPCursor *)cursor;
+ - (void)setRemoteCursorPosition:(CGPoint)position;
+-- (void)showRemoteCursor;
+-- (void)hideRemoteCursor;
+-- (void)setDefaultRemoteCursor;
++- (void)forgetRemoteCursorPosition;
 +- (void)pauseDisplay;
 +- (void)resumeDisplay;
 +- (NSString *)renderStatistics;
  
  @end
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 71f36d9..6837fb0 100644
+index 71f36d9..83f080d 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
-@@ -9,15 +9,19 @@
-  */
- 
+@@ -11,13 +11,18 @@
  #import "RDPSessionView.h"
--#import "RDPCursor.h"
+ #import "RDPCursor.h"
  #import "RDPKeyboard.h"
 +#import "ScrollPrediction.h"
  
@@ -4313,7 +4555,7 @@ index 71f36d9..6837fb0 100644
  @class RDPSessionView;
  
  @interface RDPSessionDisplayLinkTarget : NSObject
-@@ -34,21 +38,47 @@
+@@ -34,21 +39,52 @@
  	id<MTLDevice> _metalDevice;
  	id<MTLCommandQueue> _commandQueue;
  	id<MTLRenderPipelineState> _pipelineState;
@@ -4326,9 +4568,6 @@ index 71f36d9..6837fb0 100644
  	CGRect _pendingDirtyRect;
  	BOOL _hasPendingDirtyRect;
 -	CGSize _drawableSize;
--	UIImageView *_cursorImageView;
--	CGPoint _cursorPosition;
--	CGPoint _cursorHotspot;
 +	BOOL _hasPendingPicture;
 +	BOOL _pausedForBackground;
 +	BOOL _gpuBusy;
@@ -4354,10 +4593,15 @@ index 71f36d9..6837fb0 100644
 +	int _fingerIDs[2];
 +	int _nextFingerID;
 +	CGPoint _lastPoints[2];
+ 	UIImageView *_cursorImageView;
+ 	CGPoint _cursorPosition;
+ 	CGPoint _cursorHotspot;
++	BOOL _hasCursorPosition;
  }
  
  - (void)configureMetal;
  - (void)configureDesktopTexture;
++- (void)updateRemoteCursorFrame;
  - (void)scheduleRender;
  - (void)renderDisplayLink:(CADisplayLink *)displayLink;
 +- (BOOL)encodePicture:(const RDPSessionPicture *)picture
@@ -4365,7 +4609,7 @@ index 71f36d9..6837fb0 100644
  @end
  
  @implementation RDPSessionDisplayLinkTarget
-@@ -83,6 +113,7 @@
+@@ -83,6 +119,7 @@
  - (void)setSession:(RDPSession *)session
  {
  	_session = session;
@@ -4373,53 +4617,89 @@ index 71f36d9..6837fb0 100644
  	[self configureDesktopTexture];
  	[self setNeedsDisplayInRemoteRect:[self bounds]];
  }
-@@ -99,65 +130,92 @@
+@@ -99,65 +136,127 @@
  	_session = nil;
  	_pendingDirtyRect = CGRectNull;
  	_hasPendingDirtyRect = NO;
 -	_drawableSize = CGSizeZero;
 -	_cursorPosition = CGPointZero;
 -	_cursorHotspot = CGPointZero;
--	_cursorImageView = [[UIImageView alloc] initWithFrame:CGRectZero];
+ 	_cursorImageView = [[UIImageView alloc] initWithFrame:CGRectZero];
 -	[_cursorImageView setUserInteractionEnabled:NO];
 -	[_cursorImageView setContentMode:UIViewContentModeTopLeft];
 -	[[_cursorImageView layer] setMagnificationFilter:kCAFilterNearest];
 -	[[_cursorImageView layer] setMinificationFilter:kCAFilterNearest];
--	[_cursorImageView setHidden:YES];
--	[self addSubview:_cursorImageView];
-+	// GNOME embeds the pointer in the video. Do not add a local cursor layer.
+ 	[_cursorImageView setHidden:YES];
+ 	[self addSubview:_cursorImageView];
 +	[self setMultipleTouchEnabled:YES];
  	[self configureMetal];
  }
  
--- (void)updateRemoteCursorFrame
-+- (void)sendFinger:(NSUInteger)slot phase:(NSString *)phase
+ - (void)updateRemoteCursorFrame
  {
--	UIImage *image = [_cursorImageView image];
+ 	UIImage *image = [_cursorImageView image];
 -	if (!image)
--		return;
--
++	[_cursorImageView setHidden:!image || !_hasCursorPosition];
++	if ([_cursorImageView isHidden])
+ 		return;
+ 
 -	[_cursorImageView setFrame:CGRectMake(_cursorPosition.x - _cursorHotspot.x,
 -	                                      _cursorPosition.y - _cursorHotspot.y, [image size].width,
 -	                                      [image size].height)];
 -	[self bringSubviewToFront:_cursorImageView];
-+	[_session sendFinger:(UINT16)_fingerIDs[slot] phase:phase position:_lastPoints[slot]];
++	// The server moves its cursor by whole pixels. Anything else would blur the image.
++	[_cursorImageView setFrame:CGRectMake(rint(_cursorPosition.x) - _cursorHotspot.x,
++	                                      rint(_cursorPosition.y) - _cursorHotspot.y,
++	                                      [image size].width, [image size].height)];
  }
  
--- (void)setRemoteCursor:(RDPCursor *)cursor
-+- (void)cancelRemoteTouches
+ - (void)setRemoteCursor:(RDPCursor *)cursor
  {
 -	if (!cursor || ![cursor image])
-+	for (NSUInteger i = 0; i < 2; ++i)
- 	{
+-	{
 -		[self hideRemoteCursor];
 -		return;
+-	}
+-
+ 	_cursorHotspot = [cursor hotspot];
+ 	[_cursorImageView setImage:[cursor image]];
+-	[_cursorImageView setHidden:NO];
+ 	[self updateRemoteCursorFrame];
+ }
+ 
+ - (void)setRemoteCursorPosition:(CGPoint)position
+ {
+ 	_cursorPosition = position;
++	_hasCursorPosition = YES;
+ 	[self updateRemoteCursorFrame];
+ }
+ 
+-- (void)showRemoteCursor
++- (void)forgetRemoteCursorPosition
+ {
+-	if ([_cursorImageView image])
+-		[_cursorImageView setHidden:NO];
++	_hasCursorPosition = NO;
++	[self updateRemoteCursorFrame];
+ }
+ 
+-- (void)hideRemoteCursor
++- (void)sendFinger:(NSUInteger)slot phase:(NSString *)phase
+ {
+-	[_cursorImageView setHidden:YES];
++	[_session sendFinger:(UINT16)_fingerIDs[slot] phase:phase position:_lastPoints[slot]];
++}
++
++- (void)cancelRemoteTouches
++{
++	for (NSUInteger i = 0; i < 2; ++i)
++	{
 +		if (!_fingers[i])
 +			continue;
 +		[self sendFinger:i phase:@"cancel"];
 +		[_fingers[i] release];
 +		_fingers[i] = nil;
- 	}
++	}
 +}
 +
 +- (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSString *)phase
@@ -4433,11 +4713,7 @@ index 71f36d9..6837fb0 100644
 +	{
 +		if (touch.type != UITouchTypeDirect)
 +			continue;
- 
--	_cursorHotspot = [cursor hotspot];
--	[_cursorImageView setImage:[cursor image]];
--	[_cursorImageView setHidden:NO];
--	[self updateRemoteCursorFrame];
++
 +		BOOL down = [phase isEqualToString:@"down"];
 +		NSUInteger i = 0;
 +		while (i < 2 && _fingers[i] != (down ? nil : touch))
@@ -4461,13 +4737,10 @@ index 71f36d9..6837fb0 100644
 +			_fingers[i] = nil;
 +		}
 +	}
- }
- 
--- (void)setRemoteCursorPosition:(CGPoint)position
++}
++
 +- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
- {
--	_cursorPosition = position;
--	[self updateRemoteCursorFrame];
++{
 +	// Three fingers belong to the local toolbar. Cancel any earlier contacts.
 +	NSUInteger count = 0;
 +	for (UITouch *touch in [event touchesForView:self])
@@ -4480,30 +4753,25 @@ index 71f36d9..6837fb0 100644
 +		[self forwardTouches:touches phase:@"down"];
  }
  
--- (void)showRemoteCursor
+-- (void)setDefaultRemoteCursor
 +- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
  {
--	if ([_cursorImageView image])
--		[_cursorImageView setHidden:NO];
-+	[self forwardTouches:touches phase:@"move"];
- }
- 
--- (void)hideRemoteCursor
-+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
- {
--	[_cursorImageView setHidden:YES];
-+	[self forwardTouches:touches phase:@"up"];
- }
- 
--- (void)setDefaultRemoteCursor
-+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
- {
 -	[self setRemoteCursor:[RDPCursor defaultCursor]];
++	[self forwardTouches:touches phase:@"move"];
++}
++
++- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
++{
++	[self forwardTouches:touches phase:@"up"];
++}
++
++- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
++{
 +	[self forwardTouches:touches phase:@"cancel"];
  }
  
  - (void)configureMetal
-@@ -191,6 +249,92 @@
+@@ -191,6 +290,92 @@
  	     "  constexpr sampler textureSampler(address::clamp_to_edge, filter::linear);\n"
  	     "  float4 color = desktop.sample(textureSampler, in.texCoord);\n"
  	     "  return float4(color.rgb, 1.0);\n"
@@ -4596,7 +4864,7 @@ index 71f36d9..6837fb0 100644
  	     "}\n";
  
  	NSError *error = nil;
-@@ -211,6 +355,13 @@
+@@ -211,6 +396,13 @@
  	[descriptor setFragmentFunction:fragmentFunction];
  	[[descriptor colorAttachments][0] setPixelFormat:MTLPixelFormatBGRA8Unorm];
  	_pipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -4610,7 +4878,7 @@ index 71f36d9..6837fb0 100644
  	[vertexFunction release];
  	[fragmentFunction release];
  	[library release];
-@@ -221,16 +372,78 @@
+@@ -221,16 +413,78 @@
  		return;
  	}
  
@@ -4690,7 +4958,7 @@ index 71f36d9..6837fb0 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  
-@@ -248,16 +461,20 @@
+@@ -248,16 +502,20 @@
  	                                                       width:width
  	                                                      height:height
  	                                                   mipmapped:NO];
@@ -4712,7 +4980,7 @@ index 71f36d9..6837fb0 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  }
-@@ -272,15 +489,54 @@
+@@ -272,15 +530,54 @@
  	if (CGRectIsNull(rect) || CGRectIsEmpty(rect))
  		return;
  
@@ -4769,7 +5037,7 @@ index 71f36d9..6837fb0 100644
  }
  
  - (void)didMoveToWindow
-@@ -289,27 +545,99 @@
+@@ -289,27 +586,99 @@
  	[self scheduleRender];
  }
  
@@ -4810,10 +5078,7 @@ index 71f36d9..6837fb0 100644
 +		rects = [[_metalDevice newBufferWithBytes:picture->rects
 +		                                   length:length
 +		                                  options:MTLResourceStorageModeShared] autorelease];
- 
--	if (_desktopTexture)
--		[self setNeedsDisplayInRemoteRect:CGRectMake(0, 0, [_desktopTexture width],
--		                                             [_desktopTexture height])];
++
 +	id<MTLRenderCommandEncoder> encoder = nil;
 +	if (textures[0] && textures[1] && (rects || length <= 4096))
 +	{
@@ -4830,7 +5095,10 @@ index 71f36d9..6837fb0 100644
 +				CFRelease(planes[i]);
 +		return NO;
 +	}
-+
+ 
+-	if (_desktopTexture)
+-		[self setNeedsDisplayInRemoteRect:CGRectMake(0, 0, [_desktopTexture width],
+-		                                             [_desktopTexture height])];
 +	const float target[4] = { (float)picture->origin.x, (float)picture->origin.y,
 +		                      (float)[_desktopTexture width], (float)[_desktopTexture height] };
 +	[encoder setRenderPipelineState:_picturePipeline];
@@ -4882,7 +5150,7 @@ index 71f36d9..6837fb0 100644
  	{
  		[_displayLink setPaused:YES];
  		return;
-@@ -323,29 +651,52 @@
+@@ -323,29 +692,52 @@
  		return;
  	}
  
@@ -4955,7 +5223,7 @@ index 71f36d9..6837fb0 100644
  
  	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
  	[[pass colorAttachments][0] setTexture:[drawable texture]];
-@@ -353,17 +704,66 @@
+@@ -353,17 +745,66 @@
  	[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
  	[[pass colorAttachments][0] setClearColor:MTLClearColorMake(0.0, 0.0, 0.0, 1.0)];
  
@@ -5028,7 +5296,7 @@ index 71f36d9..6837fb0 100644
  }
  
  static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
-@@ -497,9 +897,14 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+@@ -497,8 +938,14 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
  	[_displayLinkTarget release];
  	[_desktopTexture release];
  	[_pipelineState release];
@@ -5038,12 +5306,11 @@ index 71f36d9..6837fb0 100644
 +		CFRelease(_textureCache);
  	[_commandQueue release];
  	[_metalDevice release];
--	[_cursorImageView release];
 +	[_fingers[0] release];
 +	[_fingers[1] release];
+ 	[_cursorImageView release];
  	[super dealloc];
  }
- 
 diff --git a/client/iOS/cmake/ExternalDeps.cmake b/client/iOS/cmake/ExternalDeps.cmake
 index f9d8722..5559dce 100644
 --- a/client/iOS/cmake/ExternalDeps.cmake

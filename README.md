@@ -14,16 +14,22 @@ Stats adds base RTT, pending input bytes, merged moves, video recovery attempts,
 
 - Switch away from an idle desktop for 5 seconds. Return, move the pointer, and type.
 - Repeat while scrolling, then after 60 seconds in the background. Check the desktop updates and the native resolution is restored after rotation.
-- Check one-finger scrolling, two-finger gestures, session menu, three-finger tap, keyboard, text and image clipboard, wheel direction and embedded cursor.
+- Check one-finger scrolling, two-finger gestures, session menu, three-finger tap, keyboard, text and image clipboard, wheel direction and the pointer.
 - Check the Stats overlay for RDPEI, the active AVC, HEVC or AV1 codec and fresh Metal presentations during motion.
 
-## GNOME embedded cursor and native touch
+## Local pointer and native touch
 
-This build expects the remote desktop to render the cursor in its video. The local pointer overlay is removed, so a server without an embedded cursor may show no arrow. Trackpad and mouse input remain enabled.
+The app draws the mouse pointer itself and moves it as soon as the trackpad or mouse moves, without waiting for a picture from the server. The server only sends the image of the pointer, so its theme, size and shape are those of the remote desktop. The pointer is hidden when the desktop hides it, for example after a touch.
+
+A matching `gnome-remote-desktop` leaves the pointer out of the picture when the client announces a color pointer cache of 17 entries, a cache that is not used otherwise. Other builds of the server keep drawing the pointer into the picture and tell the app to hide its own, so there is only one pointer in both cases. Turn off **Local Pointer** in the advanced bookmark settings to let the server draw it again.
+
+When something on the computer moves the pointer, the server sends the new position. The app can not move the pointer of iPadOS, so the remote pointer continues from its own place, up to twice as fast or half as fast as the trackpad until both are at the same place again.
+
+While a window is dragged, it follows the pointer with the delay of the connection.
 
 When the RDPEI channel opens, direct finger contacts go to the remote OS. Try one-finger scrolling and two-finger pinch in a touch-aware application. Three-finger tap is reserved for showing and hiding the session menu. Stats shows `RDPEI` for an open channel or `Mouse` for the original gesture fallback. This indicator does not confirm that an application recognizes a particular gesture.
 
-To roll back, install an older build over the current one: V6.1 is commit `4f328cb`, V5.2 is commit `34cc00f`, V4 is `d07ae90`, V2 is commit `2e8e9de`, the first native-touch build is `771d57a`.
+To roll back, install an older build over the current one: V6.4 is commit `901f2f0`, V6.1 is commit `4f328cb`, V5.2 is commit `34cc00f`, V4 is `d07ae90`, V2 is commit `2e8e9de`, the first native-touch build is `771d57a`.
 
 ## Key Features & Customizations
 
@@ -38,7 +44,7 @@ To roll back, install an older build over the current one: V6.1 is commit `4f328
 2. **Native iPad Pro `2752×2064` Retina Resolution & 120Hz ProMotion**:
    - Preserves the stock `iFreeRDP` UI, trackpad/mouse, hardware/on-screen keyboard, and bidirectional clipboard (`CLIPRDR`, including Split View / Stage Manager pasteboard observer).
    - Copies text and images (PNG, JPEG) in both directions. Images from the iPad are scaled down to at most 6 megapixels and 3 MB.
-   - One **session menu** button holds the keyboard, statistics and disconnect buttons. Drag it to any place along the edges of the screen; it stays there. Disconnecting takes a second tap to confirm.
+   - One **session menu** button holds the keyboard, statistics and disconnect buttons. Drag it to any place along the edges of the screen; it stays there. It has the same glass look as the keyboard bar. Disconnecting takes a second tap to confirm.
    - Supports full `2752×2064` native Retina resolution both automatically (`Automatic` + dynamic `/disp` resize on rotation) and via explicit `2752x2064` / `2732x2048` / `2420x1668` / `2388x1668` presets.
    - Enables `60–120Hz` ProMotion `CADisplayLink` frame delivery.
    - **Instant Scrolling (Beta)**, off by default in the advanced bookmark settings, moves scrolled content before the picture from the server arrives and corrects it afterwards. It needs a server that reports how far the content moved.
