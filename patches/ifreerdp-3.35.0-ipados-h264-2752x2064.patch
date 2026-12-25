@@ -288,7 +288,7 @@ index 0e90f9d..283f9cb 100644
      ${QUARTZCORE_FRAMEWORK}
      ${SECURITY_FRAMEWORK}
 diff --git a/client/iOS/Controllers/AdvancedBookmarkEditorController.m b/client/iOS/Controllers/AdvancedBookmarkEditorController.m
-index 1df4fea..e3a08f3 100644
+index 1df4fea..2eca16f 100644
 --- a/client/iOS/Controllers/AdvancedBookmarkEditorController.m
 +++ b/client/iOS/Controllers/AdvancedBookmarkEditorController.m
 @@ -71,7 +71,7 @@
@@ -296,20 +296,21 @@ index 1df4fea..e3a08f3 100644
  	{
  		case SECTION_ADVANCED_SETTINGS: // advanced settings
 -			return 9;
-+			return 11;
++			return 12;
  		default:
  			break;
  	}
-@@ -126,6 +126,8 @@
+@@ -126,6 +126,9 @@
  					cellType = TableCellIdentifierText;
  					break;
  				case 8: // console mode
 +				case 9: // microphone
 +				case 10: // instant scrolling
++				case 11: // smooth scrolling
  					cellType = TableCellIdentifierYesNo;
  					break;
  				default:
-@@ -271,6 +273,31 @@
+@@ -271,6 +274,44 @@
  			            forControlEvents:UIControlEventValueChanged];
  			break;
  		}
@@ -338,10 +339,23 @@ index 1df4fea..e3a08f3 100644
 +			            forControlEvents:UIControlEventValueChanged];
 +			break;
 +		}
++		case 11:
++		{
++			EditFlagTableViewCell *flagCell = (EditFlagTableViewCell *)cell;
++			[flagCell setTitle:NSLocalizedString(
++			                       @"Smooth Scrolling",
++			                       @"'Smooth Scrolling': Bookmark trackpad scrolling settings")];
++			[[flagCell toggle] setTag:GET_TAG_FROM_PATH(indexPath)];
++			[[flagCell toggle] setOn:[_params boolForKey:@"smooth_scrolling" defaultValue:YES]];
++			[[flagCell toggle] addTarget:self
++			                      action:@selector(toggleSettingValue:)
++			            forControlEvents:UIControlEventValueChanged];
++			break;
++		}
  		default:
  			NSLog(@"Invalid row index in settings table!");
  			break;
-@@ -391,6 +418,14 @@
+@@ -391,6 +432,18 @@
  			[_params setBool:[valueSwitch isOn] forKey:@"console"];
  			break;
  
@@ -351,6 +365,10 @@ index 1df4fea..e3a08f3 100644
 +
 +		case GET_TAG(SECTION_ADVANCED_SETTINGS, 10):
 +			[_params setBool:[valueSwitch isOn] forKey:@"predict_scrolling"];
++			break;
++
++		case GET_TAG(SECTION_ADVANCED_SETTINGS, 11):
++			[_params setBool:[valueSwitch isOn] forKey:@"smooth_scrolling"];
 +			break;
 +
  		default:
@@ -407,10 +425,10 @@ index dd9cff2..d5cc181 100644
  
  - (id)initWithNibName:(NSString *)nibNameOrNil
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index e16ddee..3c7ed74 100644
+index e16ddee..81b0f5d 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
-@@ -22,6 +22,15 @@
+@@ -22,6 +22,17 @@
  #define TOOLBAR_HEIGHT 44
  #define KEYBOARD_CURSOR_MARGIN 44.0
  
@@ -422,11 +440,13 @@ index e16ddee..3c7ed74 100644
 +#define SCROLL_MIN_START_SPEED 100.0
 +#define SCROLL_MIN_SPEED 25.0
 +#define SCROLL_STOP_DISTANCE 4.0
++// Limits how far a single event scrolls without smooth scrolling
++#define SCROLL_MAX_DETENTS 8
 +
  @interface RDPSessionViewController (Private)
  - (void)showSessionToolbar:(BOOL)show;
  - (void)initGestureRecognizers;
-@@ -48,11 +57,44 @@
+@@ -48,11 +59,44 @@
  - (void)moveCursorByViewportDelta:(CGPoint)delta;
  - (void)moveCursorToSessionViewPosition:(CGPoint)position;
  - (void)sendMouseButtonEvent:(int)event;
@@ -471,7 +491,7 @@ index e16ddee..3c7ed74 100644
  @end
  
  // dummy text field
-@@ -100,6 +142,14 @@
+@@ -100,6 +144,14 @@
  		_long_press_active = NO;
  		_mouse_drag_active = NO;
  		_pointer_is_indirect = NO;
@@ -486,7 +506,7 @@ index e16ddee..3c7ed74 100644
  	}
  
  	return self;
-@@ -127,6 +177,38 @@
+@@ -127,6 +179,38 @@
  		[_session_toolbar setCompactScrollEdgeAppearance:appearance];
  	}
  
@@ -525,7 +545,7 @@ index e16ddee..3c7ed74 100644
  	// init keyboard toolbar
  	_keyboard_toolbar = [[RDPKeyboardToolbarView alloc] initWithTarget:self];
  	[_dummy_textfield setInputAccessoryView:_keyboard_toolbar];
-@@ -148,6 +230,15 @@
+@@ -148,6 +232,15 @@
  
  	// init gesture recognizers
  	[self initGestureRecognizers];
@@ -541,7 +561,7 @@ index e16ddee..3c7ed74 100644
  
  	// hide session toolbar
  	[_session_toolbar
-@@ -189,6 +280,8 @@
+@@ -189,6 +282,8 @@
  	}
  	else
  		[self centerSessionViewInViewport];
@@ -550,7 +570,7 @@ index e16ddee..3c7ed74 100644
  }
  
  - (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)interfaceOrientation
-@@ -288,6 +381,8 @@
+@@ -288,6 +383,8 @@
  - (void)viewWillDisappear:(BOOL)animated
  {
  	[super viewWillDisappear:animated];
@@ -559,7 +579,7 @@ index e16ddee..3c7ed74 100644
  	if (_mouse_drag_active)
  		[self sendMouseButtonEvent:GetLeftMouseButtonClickEvent(NO)];
  	_mouse_drag_active = NO;
-@@ -306,6 +401,7 @@
+@@ -306,6 +403,7 @@
  
  	// hide toolbar and keyboard
  	[self showSessionToolbar:NO];
@@ -567,7 +587,7 @@ index e16ddee..3c7ed74 100644
  	[_dummy_textfield resignFirstResponder];
  }
  
-@@ -313,13 +409,16 @@
+@@ -313,13 +411,16 @@
  {
  	// remove any observers
  	[[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -584,7 +604,7 @@ index e16ddee..3c7ed74 100644
  	[_session release];
  	[super dealloc];
  }
-@@ -448,6 +547,12 @@
+@@ -448,6 +549,12 @@
  
  #pragma mark - RDP keyboard handler
  
@@ -597,7 +617,7 @@ index e16ddee..3c7ed74 100644
  - (void)modifiersChangedForKeyboard:(RDPKeyboard *)keyboard
  {
  	[_keyboard_toolbar updateModifiersWithKeyboard:keyboard];
-@@ -472,6 +577,7 @@
+@@ -472,6 +579,7 @@
  
  - (void)sessionWillReconnect:(RDPSession *)session
  {
@@ -605,7 +625,7 @@ index e16ddee..3c7ed74 100644
  	(void)session;
  	[self showConnectingViewWithText:NSLocalizedString(
  	                                     @"Reconnecting",
-@@ -481,6 +587,8 @@
+@@ -481,6 +589,8 @@
  - (void)sessionDidReconnect:(RDPSession *)session
  {
  	(void)session;
@@ -614,7 +634,7 @@ index e16ddee..3c7ed74 100644
  	[self hideConnectingView];
  }
  
-@@ -519,11 +627,19 @@
+@@ -519,11 +629,19 @@
  	                                           object:nil];
  	[self hardwareKeyboardChanged:nil];
  
@@ -635,7 +655,7 @@ index e16ddee..3c7ed74 100644
  	[self localClipboardChanged:nil];
  
  	// ios can suspends the app soon after it switched to the background and may then take its
-@@ -542,6 +658,7 @@
+@@ -542,6 +660,7 @@
  	// not on every bitmap change: with dynamic resolution that happens whenever the view resizes
  	[_session setToolbarVisible:YES];
  	[self showSessionToolbar:[_session toolbarVisible]];
@@ -643,7 +663,7 @@ index e16ddee..3c7ed74 100644
  
  	// check if session settings changed ...
  	// The 2nd width check is to ignore changes in resolution settings due to the RDVH display bug
-@@ -567,8 +684,21 @@
+@@ -567,8 +686,21 @@
  	}
  }
  
@@ -665,7 +685,7 @@ index e16ddee..3c7ed74 100644
  }
  
  - (void)sessionDidDisconnect:(RDPSession *)session
-@@ -576,6 +706,7 @@
+@@ -576,6 +708,7 @@
  	[self hideConnectingView];
  	[self endBackgroundTask];
  	[self cancelRemoteResize];
@@ -673,7 +693,7 @@ index e16ddee..3c7ed74 100644
  
  	// return to bookmark list
  	[[self navigationController] popViewControllerAnimated:YES];
-@@ -583,6 +714,7 @@
+@@ -583,6 +716,7 @@
  
  - (void)sessionBitmapContextWillChange:(RDPSession *)session
  {
@@ -681,7 +701,7 @@ index e16ddee..3c7ed74 100644
  	[_session_view prepareForBitmapContextChange];
  
  	// calc new view frame
-@@ -593,7 +725,7 @@
+@@ -593,7 +727,7 @@
  
  	// set session view to its native (remote) size and update content size
  	[_session_scrollview setZoomScale:1.0];
@@ -690,7 +710,7 @@ index e16ddee..3c7ed74 100644
  	[_session_scrollview setContentSize:view_rect.size];
  	_has_cursor_view_position = NO;
  	_has_user_moved_cursor = NO;
-@@ -606,7 +738,7 @@
+@@ -606,7 +740,7 @@
  {
  	// associate view with session
  	[_session_view setSession:session];
@@ -699,7 +719,7 @@ index e16ddee..3c7ed74 100644
  	if (!_has_cursor_view_position)
  		(void)[self currentCursorViewPosition];
  
-@@ -619,10 +751,15 @@
+@@ -619,10 +753,15 @@
  	[_session_view setNeedsDisplayInRemoteRect:rect];
  }
  
@@ -716,7 +736,7 @@ index e16ddee..3c7ed74 100644
  
  	if (!_has_user_moved_cursor &&
  	    (!_has_cursor_view_position || CGPointEqualToPoint(_cursor_view_position, CGPointZero)))
-@@ -644,29 +781,37 @@
+@@ -644,29 +783,37 @@
  
  	_cursor_view_position = viewPosition;
  	_has_cursor_view_position = YES;
@@ -766,7 +786,7 @@ index e16ddee..3c7ed74 100644
  }
  
  - (void)session:(RDPSession *)session requestsClipboardTextWithParams:(NSMutableDictionary *)params
-@@ -981,17 +1126,35 @@
+@@ -981,17 +1128,35 @@
  
  - (void)localClipboardChanged:(NSNotification *)notification
  {
@@ -802,7 +822,7 @@ index e16ddee..3c7ed74 100644
  	// keeps the connection alive for a short visit to another app
  	// after a longer one the session will reconnect
  	[self endBackgroundTask];
-@@ -1004,6 +1167,24 @@
+@@ -1004,6 +1169,24 @@
  	[self cancelRemoteResize];
  }
  
@@ -827,7 +847,7 @@ index e16ddee..3c7ed74 100644
  - (void)applicationWillEnterForeground:(NSNotification *)notification
  {
  	[self endBackgroundTask];
-@@ -1117,6 +1298,11 @@
+@@ -1117,6 +1300,11 @@
  	    [gesture state] != UIGestureRecognizerStateChanged)
  		return;
  
@@ -839,7 +859,7 @@ index e16ddee..3c7ed74 100644
  	[self moveCursorToSessionViewPosition:[gesture locationInView:_session_view]];
  }
  
-@@ -1150,20 +1336,40 @@
+@@ -1150,20 +1338,59 @@
  
  - (void)handleScroll:(UIPanGestureRecognizer *)gesture
  {
@@ -867,6 +887,25 @@ index e16ddee..3c7ed74 100644
 +		[self startScrollInertiaWithVelocity:[gesture velocityInView:_session_scrollview]];
 +}
 +
++// Without smooth scrolling only whole detents of a mouse wheel are sent
++- (void)handleScrollInDetents:(UIPanGestureRecognizer *)gesture
++{
++	if ([gesture state] == UIGestureRecognizerStateBegan)
++		_scroll_remainder = CGPointZero;
++
++	_scroll_remainder.y += [gesture translationInView:_session_scrollview].y;
++	[gesture setTranslation:CGPointZero inView:_session_scrollview];
++
++	const int detents = (int)(_scroll_remainder.y / GetScrollGestureDelta());
++	_scroll_remainder.y -= detents * GetScrollGestureDelta();
++
++	const UINT16 wheel = (UINT16)GetMouseWheelEvent(detents > 0);
++	const CGPoint remote =
++	    [self remotePositionForSessionViewPosition:[self currentCursorViewPosition]];
++	for (int i = MIN(abs(detents), SCROLL_MAX_DETENTS); i > 0; i--)
++		[_session sendPointer:wheel position:remote];
++}
++
 +- (void)scrollInertiaDidFire:(CADisplayLink *)link
 +{
 +	const CFTimeInterval elapsed = [link targetTimestamp] - [link timestamp];
@@ -887,7 +926,7 @@ index e16ddee..3c7ed74 100644
  }
  
  - (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction
-@@ -1175,11 +1381,15 @@
+@@ -1175,11 +1402,15 @@
  - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
         shouldReceiveTouch:(UITouch *)touch
  {
@@ -904,7 +943,7 @@ index e16ddee..3c7ed74 100644
  	_pointer_is_indirect = ([touch type] == UITouchTypeIndirectPointer);
  
  	// the long press maps to a right-click / drag for touch input, which a connected
-@@ -1388,9 +1598,10 @@
+@@ -1388,9 +1619,10 @@
  	    sessionFrame.size.width <= 0.0f || sessionFrame.size.height <= 0.0f)
  		return;
  
@@ -918,21 +957,24 @@ index e16ddee..3c7ed74 100644
  
  	[_session_scrollview
  	    setContentSize:CGSizeMake(MAX(viewportSize.width, sessionFrame.size.width),
-@@ -1509,17 +1720,23 @@
+@@ -1509,17 +1741,24 @@
  
  	// Mouse wheel and trackpad scrolling are forwarded as remote wheel events. Setting a
  	// scroll type mask lets this pan recognizer receive pointer scroll device events.
 -	UIPanGestureRecognizer *scrollRecognizer =
-+	UIPanGestureRecognizer *wheelRecognizer =
- 	    [[[UIPanGestureRecognizer alloc] initWithTarget:self
- 	                                             action:@selector(handleScroll:)] autorelease];
+-	    [[[UIPanGestureRecognizer alloc] initWithTarget:self
+-	                                             action:@selector(handleScroll:)] autorelease];
 -	[scrollRecognizer setAllowedScrollTypesMask:UIScrollTypeMaskAll];
 -	[scrollRecognizer setDelegate:self];
++	const SEL scrollAction = [[_session params] boolForKey:@"smooth_scrolling" defaultValue:YES]
++	                             ? @selector(handleScroll:)
++	                             : @selector(handleScrollInDetents:);
++	UIPanGestureRecognizer *wheelRecognizer =
++	    [[[UIPanGestureRecognizer alloc] initWithTarget:self action:scrollAction] autorelease];
 +	[wheelRecognizer setAllowedScrollTypesMask:UIScrollTypeMaskDiscrete];
 +	[wheelRecognizer setDelegate:self];
 +	UIPanGestureRecognizer *trackpadRecognizer =
-+	    [[[UIPanGestureRecognizer alloc] initWithTarget:self
-+	                                             action:@selector(handleScroll:)] autorelease];
++	    [[[UIPanGestureRecognizer alloc] initWithTarget:self action:scrollAction] autorelease];
 +	[trackpadRecognizer setAllowedScrollTypesMask:UIScrollTypeMaskContinuous];
 +	[trackpadRecognizer setDelegate:self];
  
@@ -945,7 +987,7 @@ index e16ddee..3c7ed74 100644
  	[doubleLongPressRecognizer setMinimumPressDuration:0.3];
  
  	// 3 finger, single tap gesture for showing/hiding the toolbar
-@@ -1530,7 +1747,7 @@
+@@ -1530,7 +1769,7 @@
  	[single3FingersTapRecognizer setNumberOfTouchesRequired:3];
  	[singleTapRecognizer requireGestureRecognizerToFail:longPressRecognizer];
  
@@ -954,7 +996,7 @@ index e16ddee..3c7ed74 100644
  	[[_session_scrollview panGestureRecognizer] setMinimumNumberOfTouches:2];
  
  	// add gestures to scroll view
-@@ -1539,11 +1756,12 @@
+@@ -1539,11 +1778,12 @@
  	[_session_scrollview addGestureRecognizer:mousePanRecognizer];
  	[_session_scrollview addGestureRecognizer:hoverRecognizer];
  	[_session_scrollview addGestureRecognizer:secondaryTapRecognizer];
@@ -969,7 +1011,7 @@ index e16ddee..3c7ed74 100644
  	UIPointerInteraction *pointerInteraction =
  	    [[[UIPointerInteraction alloc] initWithDelegate:self] autorelease];
  	[_session_view addInteraction:pointerInteraction];
-@@ -1627,9 +1845,7 @@
+@@ -1627,9 +1867,7 @@
  		_cursor_view_position = CGPointMake(MAX(viewSize.width - 1.0, 0.0) * 0.5,
  		                                    MAX(viewSize.height - 1.0, 0.0) * 0.5);
  		_has_cursor_view_position = YES;
@@ -979,7 +1021,7 @@ index e16ddee..3c7ed74 100644
  
  	return _cursor_view_position;
  }
-@@ -1648,8 +1864,6 @@
+@@ -1648,8 +1886,6 @@
  	_has_cursor_view_position = YES;
  	_has_user_moved_cursor = YES;
  
@@ -988,7 +1030,7 @@ index e16ddee..3c7ed74 100644
  	[self handleMouseMoveForPosition:position];
  }
  
-@@ -1660,23 +1874,88 @@
+@@ -1660,23 +1896,88 @@
  	_has_cursor_view_position = YES;
  	_has_user_moved_cursor = YES;
  
@@ -1081,7 +1123,7 @@ index e16ddee..3c7ed74 100644
  }
  
  - (BOOL)isKeyboardActive
-@@ -1718,4 +1997,82 @@
+@@ -1718,4 +2019,82 @@
  	                                         : (IsPad() ? 320.0 : 290.0);
  }
  
@@ -1165,10 +1207,10 @@ index e16ddee..3c7ed74 100644
 +
  @end
 diff --git a/client/iOS/Defaults.plist b/client/iOS/Defaults.plist
-index 63a1fdd..f15305c 100644
+index 63a1fdd..c828bce 100644
 --- a/client/iOS/Defaults.plist
 +++ b/client/iOS/Defaults.plist
-@@ -73,6 +73,10 @@
+@@ -73,6 +73,12 @@
  		<string></string>
  		<key>console</key>
  		<false/>
@@ -1176,6 +1218,8 @@ index 63a1fdd..f15305c 100644
 +		<false/>
 +		<key>predict_scrolling</key>
 +		<false/>
++		<key>smooth_scrolling</key>
++		<true/>
  		<key>enable_tsg_settings</key>
  		<false/>
  		<key>tsg_hostname</key>
@@ -2160,6 +2204,34 @@ index a88879f..1d447da 100644
  	                              ScreenResolutionDescription(TSXScreenOptionCustom, 0, 0), nil];
  	return array;
  }
+diff --git a/client/iOS/Models/ConnectionParams.h b/client/iOS/Models/ConnectionParams.h
+index a7a65db..7de6c5d 100644
+--- a/client/iOS/Models/ConnectionParams.h
++++ b/client/iOS/Models/ConnectionParams.h
+@@ -29,6 +29,8 @@
+ - (int)intForKey:(NSString *)key;
+ - (void)setBool:(BOOL)v forKey:(NSString *)key;
+ - (BOOL)boolForKey:(NSString *)key;
++// for settings that bookmarks saved by older versions do not have
++- (BOOL)boolForKey:(NSString *)key defaultValue:(BOOL)value;
+ - (const char *)UTF8StringForKey:(NSString *)key;
+ - (NSString *)StringForKey:(NSString *)key;
+ 
+diff --git a/client/iOS/Models/ConnectionParams.m b/client/iOS/Models/ConnectionParams.m
+index d58e8c0..c7aae1d 100644
+--- a/client/iOS/Models/ConnectionParams.m
++++ b/client/iOS/Models/ConnectionParams.m
+@@ -194,6 +194,10 @@
+ {
+ 	return [[_connection_params objectForKey:key] boolValue];
+ }
++- (BOOL)boolForKey:(NSString *)key defaultValue:(BOOL)value
++{
++	return [self hasValueForKey:key] ? [self boolForKey:key] : value;
++}
+ 
+ - (const char *)UTF8StringForKey:(NSString *)key
+ {
 diff --git a/client/iOS/Models/RDPKeyboard.h b/client/iOS/Models/RDPKeyboard.h
 index 36d3913..c9add1a 100644
 --- a/client/iOS/Models/RDPKeyboard.h
@@ -2948,7 +3020,7 @@ index 44048ef..d07806f 100644
  		[[self delegate] sessionBitmapContextWillChange:self];
  }
 diff --git a/client/iOS/Resources/en.lproj/Localizable.strings b/client/iOS/Resources/en.lproj/Localizable.strings
-index 1ef6d90..4f30bf8 100644
+index 1ef6d90..aafc341 100644
 --- a/client/iOS/Resources/en.lproj/Localizable.strings
 +++ b/client/iOS/Resources/en.lproj/Localizable.strings
 @@ -132,6 +132,9 @@
@@ -2970,6 +3042,16 @@ index 1ef6d90..4f30bf8 100644
 +
  /* 'My Computers': section manual bookmarks header */
  "My Computers" = "My Computers";
+ 
+@@ -224,6 +230,9 @@
+    Tabbar item settings */
+ "Settings" = "Settings";
+ 
++/* 'Smooth Scrolling': Bookmark trackpad scrolling settings */
++"Smooth Scrolling" = "Smooth Scrolling";
++
+ /* Swap Mouse Button UI setting */
+ "Swap Mouse Buttons" = "Swap Mouse Buttons";
  
 diff --git a/client/iOS/Views/RDPSessionView.h b/client/iOS/Views/RDPSessionView.h
 index 722bccc..b3cb524 100644
@@ -3011,10 +3093,10 @@ index 722bccc..b3cb524 100644
  
  @end
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 71f36d9..ca418ad 100644
+index 71f36d9..d005cbc 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
-@@ -9,12 +9,13 @@
+@@ -9,15 +9,19 @@
   */
  
  #import "RDPSessionView.h"
@@ -3029,7 +3111,13 @@ index 71f36d9..ca418ad 100644
  #import <Metal/Metal.h>
  #import <QuartzCore/CAMetalLayer.h>
  
-@@ -34,21 +35,40 @@
++// Seconds without drawing after which there is no rhythm to keep
++#define DRAWING_PAUSE 0.05
++
+ @class RDPSessionView;
+ 
+ @interface RDPSessionDisplayLinkTarget : NSObject
+@@ -34,21 +38,47 @@
  	id<MTLDevice> _metalDevice;
  	id<MTLCommandQueue> _commandQueue;
  	id<MTLRenderPipelineState> _pipelineState;
@@ -3053,6 +3141,13 @@ index 71f36d9..ca418ad 100644
 +	NSUInteger _coalesced;
 +	NSUInteger _presented;
 +	NSUInteger _pictures;
++	CFTimeInterval _lastDrawTime;
++	// When the oldest update that is not drawn yet has arrived, and how long it took to show
++	// updates that were drawn with the display link [0] and at once [1]
++	CFTimeInterval _pendingSince;
++	BOOL _drawsAtOnce;
++	double _shownAfterMS[2];
++	NSUInteger _shownCount[2];
 +	double _lastPresentMS;
 +	double _sampleTime;
 +	ScrollPrediction _prediction;
@@ -3074,7 +3169,7 @@ index 71f36d9..ca418ad 100644
  @end
  
  @implementation RDPSessionDisplayLinkTarget
-@@ -83,6 +103,7 @@
+@@ -83,6 +113,7 @@
  - (void)setSession:(RDPSession *)session
  {
  	_session = session;
@@ -3082,7 +3177,7 @@ index 71f36d9..ca418ad 100644
  	[self configureDesktopTexture];
  	[self setNeedsDisplayInRemoteRect:[self bounds]];
  }
-@@ -99,65 +120,92 @@
+@@ -99,65 +130,92 @@
  	_session = nil;
  	_pendingDirtyRect = CGRectNull;
  	_hasPendingDirtyRect = NO;
@@ -3130,11 +3225,7 @@ index 71f36d9..ca418ad 100644
 +		_fingers[i] = nil;
  	}
 +}
- 
--	_cursorHotspot = [cursor hotspot];
--	[_cursorImageView setImage:[cursor image]];
--	[_cursorImageView setHidden:NO];
--	[self updateRemoteCursorFrame];
++
 +- (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSString *)phase
 +{
 +	if (![_session nativeTouchAvailable])
@@ -3146,7 +3237,11 @@ index 71f36d9..ca418ad 100644
 +	{
 +		if (touch.type != UITouchTypeDirect)
 +			continue;
-+
+ 
+-	_cursorHotspot = [cursor hotspot];
+-	[_cursorImageView setImage:[cursor image]];
+-	[_cursorImageView setHidden:NO];
+-	[self updateRemoteCursorFrame];
 +		BOOL down = [phase isEqualToString:@"down"];
 +		NSUInteger i = 0;
 +		while (i < 2 && _fingers[i] != (down ? nil : touch))
@@ -3212,7 +3307,7 @@ index 71f36d9..ca418ad 100644
  }
  
  - (void)configureMetal
-@@ -191,6 +239,90 @@
+@@ -191,6 +249,90 @@
  	     "  constexpr sampler textureSampler(address::clamp_to_edge, filter::linear);\n"
  	     "  float4 color = desktop.sample(textureSampler, in.texCoord);\n"
  	     "  return float4(color.rgb, 1.0);\n"
@@ -3303,7 +3398,7 @@ index 71f36d9..ca418ad 100644
  	     "}\n";
  
  	NSError *error = nil;
-@@ -211,6 +343,13 @@
+@@ -211,6 +353,13 @@
  	[descriptor setFragmentFunction:fragmentFunction];
  	[[descriptor colorAttachments][0] setPixelFormat:MTLPixelFormatBGRA8Unorm];
  	_pipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -3317,7 +3412,7 @@ index 71f36d9..ca418ad 100644
  	[vertexFunction release];
  	[fragmentFunction release];
  	[library release];
-@@ -221,16 +360,74 @@
+@@ -221,16 +370,78 @@
  		return;
  	}
  
@@ -3364,6 +3459,7 @@ index 71f36d9..ca418ad 100644
 +		[self configureDesktopTexture];
 +	}
 +	_pausedForBackground = NO;
++	_pendingSince = CACurrentMediaTime();
 +	[self setNeedsDisplayInRemoteRect:self.bounds];
 +}
 +
@@ -3379,9 +3475,12 @@ index 71f36d9..ca418ad 100644
 +	const CGSize drawable = [(CAMetalLayer *)[self layer] drawableSize];
 +	return [NSString
 +	    stringWithFormat:@"Metal %.1f fps | last %.1f ms | merged %lu | retry %lu | direct %lu\n"
++	                     @"Shown after %.1f ms at once (%lu) | %.1f ms with refresh (%lu)\n"
 +	                     @"Drawable %.0fx%.0f | shown at %.0fx%.0f",
 +	                     rate, _lastPresentMS, (unsigned long)_coalesced,
 +	                     (unsigned long)_retryCount, (unsigned long)_pictures,
++	                     _shownAfterMS[1] / MAX(_shownCount[1], 1UL), (unsigned long)_shownCount[1],
++	                     _shownAfterMS[0] / MAX(_shownCount[0], 1UL), (unsigned long)_shownCount[0],
 +	                     drawable.width, drawable.height, shown.width * scale,
 +	                     shown.height * scale];
 +}
@@ -3393,7 +3492,7 @@ index 71f36d9..ca418ad 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  
-@@ -248,16 +445,20 @@
+@@ -248,16 +459,20 @@
  	                                                       width:width
  	                                                      height:height
  	                                                   mipmapped:NO];
@@ -3415,10 +3514,12 @@ index 71f36d9..ca418ad 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  }
-@@ -272,14 +473,40 @@
+@@ -272,15 +487,54 @@
  	if (CGRectIsNull(rect) || CGRectIsEmpty(rect))
  		return;
  
++	if (!_hasPendingDirtyRect && !_hasPendingPicture)
++		_pendingSince = CACurrentMediaTime();
 +	if (_hasPendingDirtyRect)
 +		_coalesced++;
  	_pendingDirtyRect = _hasPendingDirtyRect ? CGRectUnion(_pendingDirtyRect, rect) : rect;
@@ -3428,6 +3529,8 @@ index 71f36d9..ca418ad 100644
  
 +- (void)setNeedsDisplayForPicture
 +{
++	if (!_hasPendingDirtyRect && !_hasPendingPicture)
++		_pendingSince = CACurrentMediaTime();
 +	if (_hasPendingPicture)
 +		_coalesced++;
 +	_hasPendingPicture = YES;
@@ -3452,12 +3555,23 @@ index 71f36d9..ca418ad 100644
  - (void)scheduleRender
  {
 -	if ([self window] && _displayLink && _hasPendingDirtyRect)
-+	if ([self window] && !_pausedForBackground && !_gpuBusy && _displayLink &&
-+	    (_hasPendingDirtyRect || _hasPendingPicture || _prediction.started > 0))
- 		[_displayLink setPaused:NO];
+-		[_displayLink setPaused:NO];
++	if (![self window] || _pausedForBackground || _gpuBusy || !_displayLink ||
++	    (!_hasPendingDirtyRect && !_hasPendingPicture && _prediction.started <= 0))
++		return;
++
++	[_displayLink setPaused:NO];
++	// Pictures that follow each other are drawn with the display link, to show them evenly.
++	// The first one after a pause may still be in time for the next refresh.
++	if (CACurrentMediaTime() - _lastDrawTime < DRAWING_PAUSE)
++		return;
++	_drawsAtOnce = YES;
++	[self renderDisplayLink:_displayLink];
++	_drawsAtOnce = NO;
  }
  
-@@ -289,27 +516,94 @@
+ - (void)didMoveToWindow
+@@ -289,27 +543,94 @@
  	[self scheduleRender];
  }
  
@@ -3565,7 +3679,7 @@ index 71f36d9..ca418ad 100644
  	{
  		[_displayLink setPaused:YES];
  		return;
-@@ -323,29 +617,52 @@
+@@ -323,29 +644,52 @@
  		return;
  	}
  
@@ -3638,7 +3752,7 @@ index 71f36d9..ca418ad 100644
  
  	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
  	[[pass colorAttachments][0] setTexture:[drawable texture]];
-@@ -353,17 +670,57 @@
+@@ -353,17 +697,66 @@
  	[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
  	[[pass colorAttachments][0] setClearColor:MTLClearColorMake(0.0, 0.0, 0.0, 1.0)];
  
@@ -3669,6 +3783,10 @@ index 71f36d9..ca418ad 100644
 +	[_displayLink setPaused:YES];
 +	NSUInteger generation = _generation;
 +	CFTimeInterval submitted = CACurrentMediaTime();
++	_lastDrawTime = submitted;
++	const CFTimeInterval arrived = _pendingSince;
++	_pendingSince = 0;
++	const BOOL atOnce = _drawsAtOnce;
 +	[drawable addPresentedHandler:^(id<MTLDrawable> frame) {
 +	    double shown = frame.presentedTime;
 +	    dispatch_async(dispatch_get_main_queue(), ^{
@@ -3676,6 +3794,11 @@ index 71f36d9..ca418ad 100644
 +	        {
 +		        self->_lastPresentMS = (shown - submitted) * 1000;
 +		        self->_presented++;
++		        if (arrived > 0)
++		        {
++			        self->_shownAfterMS[atOnce] += (shown - arrived) * 1000;
++			        self->_shownCount[atOnce]++;
++		        }
 +	        }
 +	    });
 +	}];
@@ -3702,7 +3825,7 @@ index 71f36d9..ca418ad 100644
  }
  
  static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
-@@ -497,9 +854,14 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+@@ -497,9 +890,14 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
  	[_displayLinkTarget release];
  	[_desktopTexture release];
  	[_pipelineState release];
@@ -5491,7 +5614,7 @@ index e77139a..850dff4 100644
  		goto fail;
  	return ctx;
 diff --git a/libfreerdp/gdi/gfx.c b/libfreerdp/gdi/gfx.c
-index e15e19e..12afa68 100644
+index e15e19e..c85f92a 100644
 --- a/libfreerdp/gdi/gfx.c
 +++ b/libfreerdp/gdi/gfx.c
 @@ -56,6 +56,10 @@ static void gdi_report_decode(RdpgfxClientContext* context, UINT32 codecId, UINT
@@ -5505,7 +5628,7 @@ index e15e19e..12afa68 100644
  #endif
  	if (valid)
  		IFCALL(context->DecodeResult, context, WINPR_ASSERTING_INT_CAST(UINT16, codecId), &result,
-@@ -133,6 +137,151 @@ static BOOL gdi_surface_invalidate_rect(gdiGfxSurface* surface, const RECTANGLE_
+@@ -133,6 +137,154 @@ static BOOL gdi_surface_invalidate_rect(gdiGfxSurface* surface, const RECTANGLE_
  	return region16_union_rect(region, region, &extents);
  }
  
@@ -5646,8 +5769,11 @@ index e15e19e..12afa68 100644
 +
 +	if (result->status != FREERDP_DECODE_PICTURE)
 +		return;
++	const BOOL pending = !region16_is_empty(&surface->pictureRegion);
 +	if (gdi_surface_show_picture(context, surface, meta))
 +		return;
++	if (!pending) /* nothing but this picture, do not convert it twice */
++		region16_clear(&surface->pictureRegion);
 +	gdi_surface_settle(context, surface);
 +	if (!gdi_surface_convert_picture(surface, meta->regionRects, meta->numRegionRects))
 +		WLog_WARN(TAG, "failed to convert the picture, ignoring update.");
@@ -5657,7 +5783,7 @@ index e15e19e..12afa68 100644
  WINPR_ATTR_NODISCARD
  static DWORD gfx_align_scanline(DWORD widthInBytes, DWORD alignment)
  {
-@@ -176,6 +325,9 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
+@@ -176,6 +328,9 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
  
  	WLog_DBG(TAG, "new size: %" PRIu32 "x%" PRIu32, DesktopWidth, DesktopHeight);
  
@@ -5667,7 +5793,7 @@ index e15e19e..12afa68 100644
  	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, DesktopWidth))
  		goto fail;
  	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, DesktopHeight))
-@@ -212,6 +364,7 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
+@@ -212,6 +367,7 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
  
  		memset(surface->data, 0xFF, (size_t)surface->scanline * surface->height);
  		region16_clear(&surface->invalidRegion);
@@ -5675,7 +5801,7 @@ index e15e19e..12afa68 100644
  	}
  
  	free(pSurfaceIds);
-@@ -345,6 +498,21 @@ fail:
+@@ -345,6 +501,21 @@ fail:
  	return rc;
  }
  
@@ -5697,7 +5823,7 @@ index e15e19e..12afa68 100644
  WINPR_ATTR_NODISCARD
  static UINT gdi_WindowUpdate(RdpgfxClientContext* context, gdiGfxSurface* surface)
  {
-@@ -554,6 +722,13 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -554,6 +725,13 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
  			return ERROR_NOT_ENOUGH_MEMORY;
  		}
  
@@ -5711,7 +5837,7 @@ index e15e19e..12afa68 100644
  		if (!freerdp_av1_context_reset(surface->av1, surface->width, surface->height))
  			return ERROR_INTERNAL_ERROR;
  	}
-@@ -571,7 +746,12 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -571,7 +749,12 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
  
  	meta = &(bs->meta);
  	const UINT64 startNS = winpr_GetTickCount64NS();
@@ -5725,7 +5851,7 @@ index e15e19e..12afa68 100644
  	                            surface->scanline, surface->width, surface->height,
  	                            meta->regionRects, meta->numRegionRects);
  
-@@ -583,10 +763,22 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -583,10 +766,22 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
  		return CHANNEL_RC_OK;
  	}
  
@@ -5750,7 +5876,7 @@ index e15e19e..12afa68 100644
  	}
  
  	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
-@@ -904,6 +1096,10 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -904,6 +1099,10 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
  		                                                               FreeRDP_SoftwareGdi) == 0))
  			return ERROR_INTERNAL_ERROR;
  
@@ -5761,7 +5887,7 @@ index e15e19e..12afa68 100644
  		if (!h264_context_reset(surface->h264, surface->width, surface->height))
  			return ERROR_INTERNAL_ERROR;
  	}
-@@ -921,9 +1117,11 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -921,9 +1120,11 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
  
  	meta = &(bs->meta);
  	const UINT64 startNS = winpr_GetTickCount64NS();
@@ -5776,7 +5902,7 @@ index e15e19e..12afa68 100644
  
  	gdi_report_decode(context, cmd->codecId, startNS, surface);
  
-@@ -933,10 +1131,20 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -933,10 +1134,20 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
  		return CHANNEL_RC_OK;
  	}
  
@@ -5799,7 +5925,7 @@ index e15e19e..12afa68 100644
  	}
  
  	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
-@@ -991,6 +1199,10 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -991,6 +1202,10 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
  		                                         gdi->context->settings, FreeRDP_SoftwareGdi) == 0))
  			return ERROR_INTERNAL_ERROR;
  
@@ -5810,7 +5936,7 @@ index e15e19e..12afa68 100644
  		if (!freerdp_hevc_context_reset(surface->hevc, surface->width, surface->height))
  			return ERROR_INTERNAL_ERROR;
  	}
-@@ -1023,9 +1235,16 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -1023,9 +1238,16 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
  		return ERROR_INTERNAL_ERROR;
  
  	const RDPGFX_H264_METABLOCK* meta = &(bs->meta);
@@ -5829,7 +5955,7 @@ index e15e19e..12afa68 100644
  
  	if (rc < 0)
  	{
-@@ -1033,10 +1252,20 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -1033,10 +1255,20 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
  		return CHANNEL_RC_OK;
  	}
  
@@ -5852,7 +5978,7 @@ index e15e19e..12afa68 100644
  	}
  
  	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
-@@ -1489,6 +1718,23 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
+@@ -1489,6 +1721,23 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
  	dump_cmd(cmd, gdi->frameId);
  #endif
  
@@ -5876,7 +6002,7 @@ index e15e19e..12afa68 100644
  	switch (codecId)
  	{
  		case RDPGFX_CODECID_UNCOMPRESSED:
-@@ -1671,6 +1917,7 @@ static UINT gdi_CreateSurface(RdpgfxClientContext* context,
+@@ -1671,6 +1920,7 @@ static UINT gdi_CreateSurface(RdpgfxClientContext* context,
  	for (UINT64 y = 0; y < surface->height; y++)
  		memset(&surface->data[surface->scanline * y], 0xFF, surface->scanline);
  	region16_init(&surface->invalidRegion);
@@ -5884,7 +6010,7 @@ index e15e19e..12afa68 100644
  
  	WINPR_ASSERT(context->SetSurfaceData);
  	rc = context->SetSurfaceData(context, surface->surfaceId, (void*)surface);
-@@ -1703,6 +1950,8 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
+@@ -1703,6 +1953,8 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
  			rc = IFCALLRESULT(CHANNEL_RC_OK, context->UnmapWindowForSurface, context,
  			                  surface->windowId);
  
@@ -5893,7 +6019,7 @@ index e15e19e..12afa68 100644
  #ifdef WITH_GFX_H264
  		h264_context_free(surface->h264);
  #if defined(WITH_GFX_AZURE)
-@@ -1716,6 +1965,7 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
+@@ -1716,6 +1968,7 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
  		freerdp_av2_context_free(surface->av2);
  #endif
  		region16_uninit(&surface->invalidRegion);
@@ -5901,7 +6027,7 @@ index e15e19e..12afa68 100644
  		codecs = surface->codecs;
  		winpr_aligned_free(surface->data);
  		free(surface);
-@@ -1778,6 +2028,8 @@ static UINT gdi_SolidFill(RdpgfxClientContext* context, const RDPGFX_SOLID_FILL_
+@@ -1778,6 +2031,8 @@ static UINT gdi_SolidFill(RdpgfxClientContext* context, const RDPGFX_SOLID_FILL_
  	if (!surface)
  		goto fail;
  
@@ -5910,7 +6036,7 @@ index e15e19e..12afa68 100644
  	{
  		const BYTE b = solidFill->fillPixel.B;
  		const BYTE g = solidFill->fillPixel.G;
-@@ -1854,6 +2106,9 @@ static UINT gdi_SurfaceToSurface(RdpgfxClientContext* context,
+@@ -1854,6 +2109,9 @@ static UINT gdi_SurfaceToSurface(RdpgfxClientContext* context,
  	if (!surfaceSrc || !surfaceDst)
  		goto fail;
  
@@ -5920,7 +6046,7 @@ index e15e19e..12afa68 100644
  	if (!is_rect_valid(rectSrc, surfaceSrc->width, surfaceSrc->height))
  		goto fail;
  
-@@ -1956,6 +2211,8 @@ static UINT gdi_SurfaceToCache(RdpgfxClientContext* context,
+@@ -1956,6 +2214,8 @@ static UINT gdi_SurfaceToCache(RdpgfxClientContext* context,
  	if (!surface)
  		goto fail;
  
@@ -5929,7 +6055,7 @@ index e15e19e..12afa68 100644
  	if (!is_rect_valid(rect, surface->width, surface->height))
  		goto fail;
  
-@@ -1988,7 +2245,10 @@ fail:
+@@ -1988,7 +2248,10 @@ fail:
  	if (rc != CHANNEL_RC_OK)
  		gdi_GfxCacheEntryFree(cacheEntry);
  	LeaveCriticalSection(&context->mux);
@@ -5941,7 +6067,7 @@ index e15e19e..12afa68 100644
  }
  
  /**
-@@ -2017,6 +2277,8 @@ static UINT gdi_CacheToSurface(RdpgfxClientContext* context,
+@@ -2017,6 +2280,8 @@ static UINT gdi_CacheToSurface(RdpgfxClientContext* context,
  	if (!surface || !cacheEntry)
  		goto fail;
  
@@ -5950,7 +6076,7 @@ index e15e19e..12afa68 100644
  	for (UINT16 index = 0; index < cacheToSurface->destPtsCount; index++)
  	{
  		const RDPGFX_POINT16* destPt = &cacheToSurface->destPts[index];
-@@ -2229,6 +2491,7 @@ static UINT gdi_MapSurfaceToOutput(RdpgfxClientContext* context,
+@@ -2229,6 +2494,7 @@ static UINT gdi_MapSurfaceToOutput(RdpgfxClientContext* context,
  		goto fail;
  	}
  
@@ -5958,7 +6084,7 @@ index e15e19e..12afa68 100644
  	surface->outputMapped = TRUE;
  	surface->outputOriginX = surfaceToOutput->outputOriginX;
  	surface->outputOriginY = surfaceToOutput->outputOriginY;
-@@ -2262,6 +2525,7 @@ gdi_MapSurfaceToScaledOutput(RdpgfxClientContext* context,
+@@ -2262,6 +2528,7 @@ gdi_MapSurfaceToScaledOutput(RdpgfxClientContext* context,
  		goto fail;
  	}
  
