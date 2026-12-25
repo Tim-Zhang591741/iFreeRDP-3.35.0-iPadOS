@@ -255,19 +255,32 @@ index ed1cc51..38ac1bd 100644
  		if ((capsSet.flags & RDPGFX_CAPS_FLAG_HEVC_ENABLE) != 0)
  		{
 diff --git a/client/iOS/CMakeLists.txt b/client/iOS/CMakeLists.txt
-index 0e90f9d..283f9cb 100644
+index 0e90f9d..d93faa0 100644
 --- a/client/iOS/CMakeLists.txt
 +++ b/client/iOS/CMakeLists.txt
-@@ -137,6 +137,8 @@ set(SRCS
+@@ -137,6 +137,10 @@ set(SRCS
      main.m
      Misc/Reachability.h
      Misc/Reachability.m
++    Misc/EdgePlacement.c
++    Misc/EdgePlacement.h
 +    Misc/ScrollPrediction.c
 +    Misc/ScrollPrediction.h
      Misc/SFHFKeychainUtils.h
      Misc/SFHFKeychainUtils.m
      Misc/TSXTypes.h
-@@ -251,6 +253,9 @@ source_group(
+@@ -176,8 +180,8 @@ set(SRCS
+     Views/RDPKeyboardToolbarView.m
+     Views/RDPOverlayStyle.h
+     Views/RDPOverlayStyle.m
+-    Views/RDPSessionToolbar.h
+-    Views/RDPSessionToolbar.m
++    Views/RDPSessionMenuView.h
++    Views/RDPSessionMenuView.m
+     Views/RDPSessionView.h
+     Views/RDPSessionView.m
+     Views/SessionTableCell.h
+@@ -251,6 +255,9 @@ source_group(
  # import libraries
  find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
  find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
@@ -277,7 +290,7 @@ index 0e90f9d..283f9cb 100644
  find_library(SECURITY_FRAMEWORK Security REQUIRED)
  find_library(UIKIT_FRAMEWORK UIKit REQUIRED)
  find_library(SYSTEMCONFIGURATION_FRAMEWORK SystemConfiguration REQUIRED)
-@@ -262,6 +267,9 @@ find_library(GAMECONTROLLER_FRAMEWORK GameController REQUIRED)
+@@ -262,6 +269,9 @@ find_library(GAMECONTROLLER_FRAMEWORK GameController REQUIRED)
  set(EXTRA_LIBS
      ${FOUNDATION_FRAMEWORK}
      ${COREGRAPHICS_FRAMEWORK}
@@ -375,29 +388,43 @@ index 1df4fea..2eca16f 100644
  			break;
  	}
 diff --git a/client/iOS/Controllers/RDPSessionViewController.h b/client/iOS/Controllers/RDPSessionViewController.h
-index dd9cff2..d5cc181 100644
+index dd9cff2..020fedf 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.h
 +++ b/client/iOS/Controllers/RDPSessionViewController.h
-@@ -16,6 +16,13 @@
+@@ -15,6 +15,14 @@
+ #import "RDPCursor.h"
  #import "AdvancedKeyboardView.h"
  #import "RDPKeyboardToolbarView.h"
- 
++#import "RDPSessionMenuView.h"
++
 +typedef enum
 +{
 +	RDPScrollAxisUndecided,
 +	RDPScrollAxisVertical,
 +	RDPScrollAxisHorizontal
 +} RDPScrollAxis;
-+
+ 
  @interface RDPSessionViewController
      : UIViewController <RDPSessionDelegate, AdvancedKeyboardDelegate, RDPKeyboardDelegate,
-                         UIScrollViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate,
-@@ -79,8 +86,31 @@
+@@ -27,9 +35,8 @@
+ 	// rdp session view
+ 	IBOutlet RDPSessionView *_session_view;
+ 
+-	// rdp session toolbar
+-	IBOutlet UIToolbar *_session_toolbar;
+-	BOOL _session_toolbar_visible;
++	// keyboard, statistics and disconnect
++	RDPSessionMenuView *_session_menu;
+ 
+ 	// dummy text field used to display the keyboard
+ 	IBOutlet UITextField *_dummy_textfield;
+@@ -79,8 +86,32 @@
  	// last local clipboard change already sent to the server
  	NSInteger _pasteboard_change_count;
  
-+	// text of the server that is not on the local clipboard yet
++	// what was copied on the server and is not on the local clipboard yet, only one of them
 +	NSString *_remote_clipboard_text;
++	NSData *_remote_clipboard_image;
 +	BOOL _storing_remote_clipboard;
 +
  	// keeps the session running for a moment when app switched background
@@ -425,11 +452,23 @@ index dd9cff2..d5cc181 100644
  
  - (id)initWithNibName:(NSString *)nibNameOrNil
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index e16ddee..81b0f5d 100644
+index e16ddee..eccc3bb 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
-@@ -22,6 +22,17 @@
- #define TOOLBAR_HEIGHT 44
+@@ -10,20 +10,27 @@
+ 
+ #import <QuartzCore/QuartzCore.h>
+ #import <GameController/GameController.h>
+-#import <objc/runtime.h>
+ #import "RDPSessionViewController.h"
+-#import "RDPSessionToolbar.h"
+-#import "RDPOverlayStyle.h"
+ #import "RDPKeyboard.h"
+ #import "Utils.h"
+ #import "Toast+UIView.h"
+ #import "ConnectionParams.h"
+ 
+-#define TOOLBAR_HEIGHT 44
  #define KEYBOARD_CURSOR_MARGIN 44.0
  
 +// A detent of a mouse wheel is 120 units
@@ -444,9 +483,12 @@ index e16ddee..81b0f5d 100644
 +#define SCROLL_MAX_DETENTS 8
 +
  @interface RDPSessionViewController (Private)
- - (void)showSessionToolbar:(BOOL)show;
+-- (void)showSessionToolbar:(BOOL)show;
++- (void)layoutSessionMenu;
  - (void)initGestureRecognizers;
-@@ -48,11 +59,44 @@
+ - (void)suspendSession;
+ - (void)fitSessionViewToViewport;
+@@ -48,11 +55,45 @@
  - (void)moveCursorByViewportDelta:(CGPoint)delta;
  - (void)moveCursorToSessionViewPosition:(CGPoint)position;
  - (void)sendMouseButtonEvent:(int)event;
@@ -462,6 +504,7 @@ index e16ddee..81b0f5d 100644
 +- (void)updateStatsHud:(NSTimer *)timer;
 +- (void)stopStatsHudTimer;
 +- (void)storeRemoteClipboard;
++- (void)forgetRemoteClipboard;
 +- (void)layoutStatsHud;
 +@end
 +
@@ -491,7 +534,16 @@ index e16ddee..81b0f5d 100644
  @end
  
  // dummy text field
-@@ -100,6 +144,14 @@
+@@ -90,8 +131,6 @@
+ 		_sent_text = [@"" retain];
+ 		_last_session_viewport_size = CGSizeZero;
+ 
+-		_session_toolbar_visible = NO;
+-
+ 		_cursor_view_position = CGPointZero;
+ 		_last_mouse_pan_location = CGPointZero;
+ 		_has_cursor_view_position = NO;
+@@ -100,6 +139,14 @@
  		_long_press_active = NO;
  		_mouse_drag_active = NO;
  		_pointer_is_indirect = NO;
@@ -506,33 +558,29 @@ index e16ddee..81b0f5d 100644
  	}
  
  	return self;
-@@ -127,6 +179,38 @@
- 		[_session_toolbar setCompactScrollEdgeAppearance:appearance];
- 	}
+@@ -111,21 +158,23 @@
+ 	// load default view and set background color and resizing mask
+ 	[super loadView];
  
-+	// add non-intrusive Stats HUD toggle button to existing session toolbar
-+	NSMutableArray *toolbarItems =
-+	    [NSMutableArray arrayWithArray:[_session_toolbar items] ? [_session_toolbar items] : @[]];
-+	UIImage *statsIcon = [UIImage systemImageNamed:@"speedometer"];
-+	UIBarButtonItem *statsItem =
-+	    statsIcon ? [[[UIBarButtonItem alloc] initWithImage:statsIcon
-+	                                                  style:UIBarButtonItemStylePlain
-+	                                                 target:self
-+	                                                 action:@selector(toggleStatsHud:)] autorelease]
-+	              : [[[UIBarButtonItem alloc] initWithTitle:@"Stats"
-+	                                                  style:UIBarButtonItemStylePlain
-+	                                                 target:self
-+	                                                 action:@selector(toggleStatsHud:)] autorelease];
-+	if ([toolbarItems count] >= 2)
-+		[toolbarItems insertObject:statsItem atIndex:[toolbarItems count] - 1];
-+	else
-+		[toolbarItems addObject:statsItem];
-+	[_session_toolbar setItems:toolbarItems animated:NO];
-+
+-	// let pointer input pass through the session toolbar to the remote session
+-	object_setClass(_session_toolbar, [RDPSessionToolbar class]);
+-	[(RDPSessionToolbar *)_session_toolbar setPassthroughView:_session_scrollview];
+-	if (RDPSupportLiquidGlass() == NO)
+-	{
+-		// before ios 26, the gray background has been displayed in toolbar
+-		UIToolbarAppearance *appearance = [[[UIToolbarAppearance alloc] init] autorelease];
+-
+-		// set transparent background
+-		[appearance configureWithTransparentBackground];
+-		[_session_toolbar setStandardAppearance:appearance];
+-		[_session_toolbar setCompactAppearance:appearance];
+-		[_session_toolbar setScrollEdgeAppearance:appearance];
+-		[_session_toolbar setCompactScrollEdgeAppearance:appearance];
+-	}
 +	// pass-through HUD overlay (hidden by default so original UI is untouched)
 +	_stats_hud_label = [[RDPStatsHudLabel alloc] initWithFrame:CGRectZero];
 +	[_stats_hud_label setUserInteractionEnabled:NO];
-+	[_stats_hud_label setNumberOfLines:6];
++	[_stats_hud_label setNumberOfLines:7];
 +	[_stats_hud_label setFont:[UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightMedium]];
 +	[_stats_hud_label setTextColor:[UIColor whiteColor]];
 +	[_stats_hud_label setBackgroundColor:[UIColor colorWithWhite:0.08 alpha:0.78]];
@@ -542,13 +590,21 @@ index e16ddee..81b0f5d 100644
 +	[_stats_hud_label setHidden:YES];
 +	[[self view] addSubview:_stats_hud_label];
 +
++	// hidden until the session is connected
++	_session_menu = [[RDPSessionMenuView alloc] initWithTarget:self];
++	[_session_menu setPassthroughView:_session_scrollview];
++	[[self view] addSubview:_session_menu];
+ 
  	// init keyboard toolbar
  	_keyboard_toolbar = [[RDPKeyboardToolbarView alloc] initWithTarget:self];
- 	[_dummy_textfield setInputAccessoryView:_keyboard_toolbar];
-@@ -148,6 +232,15 @@
+@@ -148,10 +197,15 @@
  
  	// init gesture recognizers
  	[self initGestureRecognizers];
+-
+-	// hide session toolbar
+-	[_session_toolbar
+-	    setFrame:CGRectMake(0.0, -TOOLBAR_HEIGHT, [[self view] bounds].size.width, TOOLBAR_HEIGHT)];
 +	// Scene notifications also cover resuming a suspended bookmark in a new controller.
 +	NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
 +	[center addObserver:self selector:@selector(applicationDidEnterBackground:)
@@ -558,19 +614,20 @@ index e16ddee..81b0f5d 100644
 +	[center addObserver:self selector:@selector(activateDisplay:)
 +	               name:UIApplicationDidBecomeActiveNotification object:nil];
 +	[self sessionTouchAvailabilityChanged:_session];
+ }
  
- 	// hide session toolbar
- 	[_session_toolbar
-@@ -189,6 +282,8 @@
+ // Implement viewDidLoad to do additional setup after loading the view, typically from a nib.
+@@ -189,6 +243,9 @@
  	}
  	else
  		[self centerSessionViewInViewport];
 +
++	[self layoutSessionMenu];
 +	[self layoutStatsHud];
  }
  
  - (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)interfaceOrientation
-@@ -288,6 +383,8 @@
+@@ -288,6 +345,8 @@
  - (void)viewWillDisappear:(BOOL)animated
  {
  	[super viewWillDisappear:animated];
@@ -579,15 +636,19 @@ index e16ddee..81b0f5d 100644
  	if (_mouse_drag_active)
  		[self sendMouseButtonEvent:GetLeftMouseButtonClickEvent(NO)];
  	_mouse_drag_active = NO;
-@@ -306,6 +403,7 @@
+@@ -304,8 +363,9 @@
+ 	// reset all modifier keys on rdp keyboard
+ 	[[RDPKeyboard getSharedRDPKeyboard] reset];
  
- 	// hide toolbar and keyboard
- 	[self showSessionToolbar:NO];
+-	// hide toolbar and keyboard
+-	[self showSessionToolbar:NO];
++	// hide menu and keyboard
++	[_session_menu setShown:NO];
 +	[self stopStatsHudTimer];
  	[_dummy_textfield resignFirstResponder];
  }
  
-@@ -313,13 +411,16 @@
+@@ -313,13 +373,17 @@
  {
  	// remove any observers
  	[[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -597,14 +658,15 @@ index e16ddee..81b0f5d 100644
  	[_session setDelegate:nil];
  
 +	[_stats_hud_label release];
++	[_session_menu release];
  	[_advanced_keyboard_view release];
  	[_keyboard_toolbar release];
  	[_sent_text release];
-+	[_remote_clipboard_text release];
++	[self forgetRemoteClipboard];
  	[_session release];
  	[super dealloc];
  }
-@@ -448,6 +549,12 @@
+@@ -448,6 +512,12 @@
  
  #pragma mark - RDP keyboard handler
  
@@ -617,7 +679,7 @@ index e16ddee..81b0f5d 100644
  - (void)modifiersChangedForKeyboard:(RDPKeyboard *)keyboard
  {
  	[_keyboard_toolbar updateModifiersWithKeyboard:keyboard];
-@@ -472,6 +579,7 @@
+@@ -472,6 +542,7 @@
  
  - (void)sessionWillReconnect:(RDPSession *)session
  {
@@ -625,7 +687,7 @@ index e16ddee..81b0f5d 100644
  	(void)session;
  	[self showConnectingViewWithText:NSLocalizedString(
  	                                     @"Reconnecting",
-@@ -481,6 +589,8 @@
+@@ -481,6 +552,8 @@
  - (void)sessionDidReconnect:(RDPSession *)session
  {
  	(void)session;
@@ -634,7 +696,7 @@ index e16ddee..81b0f5d 100644
  	[self hideConnectingView];
  }
  
-@@ -519,11 +629,19 @@
+@@ -519,11 +592,19 @@
  	                                           object:nil];
  	[self hardwareKeyboardChanged:nil];
  
@@ -655,15 +717,16 @@ index e16ddee..81b0f5d 100644
  	[self localClipboardChanged:nil];
  
  	// ios can suspends the app soon after it switched to the background and may then take its
-@@ -542,6 +660,7 @@
+@@ -541,7 +622,7 @@
+ 
  	// not on every bitmap change: with dynamic resolution that happens whenever the view resizes
  	[_session setToolbarVisible:YES];
- 	[self showSessionToolbar:[_session toolbarVisible]];
-+	[self layoutStatsHud];
+-	[self showSessionToolbar:[_session toolbarVisible]];
++	[_session_menu setShown:[_session toolbarVisible]];
  
  	// check if session settings changed ...
  	// The 2nd width check is to ignore changes in resolution settings due to the RDVH display bug
-@@ -567,8 +686,21 @@
+@@ -567,8 +648,21 @@
  	}
  }
  
@@ -685,7 +748,7 @@ index e16ddee..81b0f5d 100644
  }
  
  - (void)sessionDidDisconnect:(RDPSession *)session
-@@ -576,6 +708,7 @@
+@@ -576,6 +670,7 @@
  	[self hideConnectingView];
  	[self endBackgroundTask];
  	[self cancelRemoteResize];
@@ -693,7 +756,7 @@ index e16ddee..81b0f5d 100644
  
  	// return to bookmark list
  	[[self navigationController] popViewControllerAnimated:YES];
-@@ -583,6 +716,7 @@
+@@ -583,6 +678,7 @@
  
  - (void)sessionBitmapContextWillChange:(RDPSession *)session
  {
@@ -701,7 +764,7 @@ index e16ddee..81b0f5d 100644
  	[_session_view prepareForBitmapContextChange];
  
  	// calc new view frame
-@@ -593,7 +727,7 @@
+@@ -593,7 +689,7 @@
  
  	// set session view to its native (remote) size and update content size
  	[_session_scrollview setZoomScale:1.0];
@@ -710,7 +773,7 @@ index e16ddee..81b0f5d 100644
  	[_session_scrollview setContentSize:view_rect.size];
  	_has_cursor_view_position = NO;
  	_has_user_moved_cursor = NO;
-@@ -606,7 +740,7 @@
+@@ -606,7 +702,7 @@
  {
  	// associate view with session
  	[_session_view setSession:session];
@@ -719,7 +782,7 @@ index e16ddee..81b0f5d 100644
  	if (!_has_cursor_view_position)
  		(void)[self currentCursorViewPosition];
  
-@@ -619,10 +753,15 @@
+@@ -619,10 +715,15 @@
  	[_session_view setNeedsDisplayInRemoteRect:rect];
  }
  
@@ -736,7 +799,7 @@ index e16ddee..81b0f5d 100644
  
  	if (!_has_user_moved_cursor &&
  	    (!_has_cursor_view_position || CGPointEqualToPoint(_cursor_view_position, CGPointZero)))
-@@ -644,29 +783,37 @@
+@@ -644,29 +745,61 @@
  
  	_cursor_view_position = viewPosition;
  	_has_cursor_view_position = YES;
@@ -748,52 +811,93 @@ index e16ddee..81b0f5d 100644
  {
  	(void)session;
 -	[_session_view hideRemoteCursor];
-+	[_remote_clipboard_text release];
++	[self forgetRemoteClipboard];
 +	_remote_clipboard_text = [text copy];
 +	[self storeRemoteClipboard];
  }
  
 -- (void)sessionDidSetDefaultRemoteCursor:(RDPSession *)session
-+- (void)storeRemoteClipboard
++- (void)session:(RDPSession *)session didChangeRemoteClipboardImage:(NSData *)image
  {
--	(void)session;
+ 	(void)session;
 -	[_session_view setDefaultRemoteCursor];
--}
-+	if (!_remote_clipboard_text)
-+		return;
++	[self forgetRemoteClipboard];
++	_remote_clipboard_image = [image copy];
++	[self storeRemoteClipboard];
+ }
  
 -- (void)session:(RDPSession *)session didChangeRemoteClipboardText:(NSString *)text
--{
++- (void)forgetRemoteClipboard
+ {
 -	(void)session;
++	[_remote_clipboard_text release];
++	_remote_clipboard_text = nil;
++	[_remote_clipboard_image release];
++	_remote_clipboard_image = nil;
++}
++
++- (void)storeRemoteClipboard
++{
++	if (!_remote_clipboard_text && !_remote_clipboard_image)
++		return;
++
  	UIPasteboard *pasteboard = [UIPasteboard generalPasteboard];
 -	[pasteboard setString:text];
 +	const NSInteger changeCount = [pasteboard changeCount];
 +
-+	// the change notification can arrive before setString returns, don't announce the server's
-+	// own text back to it
++	// the change notification can arrive before the setter returns, don't announce the server's
++	// own content back to it
 +	_storing_remote_clipboard = YES;
-+	[pasteboard setString:_remote_clipboard_text];
++	if (_remote_clipboard_text)
++		[pasteboard setString:_remote_clipboard_text];
++	else
++	{
++		static const unsigned char signature[] = { 0x89, 'P', 'N', 'G' };
++		const BOOL png = [_remote_clipboard_image length] > sizeof(signature) &&
++		                 memcmp([_remote_clipboard_image bytes], signature, sizeof(signature)) == 0;
++		[pasteboard setData:_remote_clipboard_image
++		    forPasteboardType:png ? @"public.png" : @"public.jpeg"];
++	}
 +	_storing_remote_clipboard = NO;
 +
-+	// ios ignores the text while the app is in the background, store it when active again
++	// ios ignores the content while the app is in the background, store it when active again
 +	if ([pasteboard changeCount] == changeCount)
 +		return;
  
 -	// don't announce the server's own text back to it
  	_pasteboard_change_count = [pasteboard changeCount];
-+	[_remote_clipboard_text release];
-+	_remote_clipboard_text = nil;
++	[self forgetRemoteClipboard];
  }
  
  - (void)session:(RDPSession *)session requestsClipboardTextWithParams:(NSMutableDictionary *)params
-@@ -981,17 +1128,35 @@
+@@ -677,6 +810,18 @@
+ 		[params setObject:text forKey:@"text"];
+ }
+ 
++- (void)session:(RDPSession *)session requestsClipboardImageWithParams:(NSMutableDictionary *)params
++{
++	(void)session;
++	UIPasteboard *pasteboard = [UIPasteboard generalPasteboard];
++	NSData *png = [pasteboard dataForPasteboardType:@"public.png"];
++	UIImage *image = png ? nil : [pasteboard image];
++	if (png)
++		[params setObject:png forKey:@"png"];
++	else if (image)
++		[params setObject:image forKey:@"image"];
++}
++
+ - (void)session:(RDPSession *)session requestsAuthenticationWithParams:(NSMutableDictionary *)params
+ {
+ 	// custom view --> stock UIAlertController
+@@ -981,17 +1126,34 @@
  
  - (void)localClipboardChanged:(NSNotification *)notification
  {
+-	// hasStrings does not show the paste permission alert, unlike reading the string
 +	if (_storing_remote_clipboard)
 +		return;
 +
- 	// hasStrings does not show the paste permission alert, unlike reading the string
++	// hasStrings and hasImages do not show the paste permission alert, unlike reading them
  	UIPasteboard *pasteboard = [UIPasteboard generalPasteboard];
  	if ([pasteboard changeCount] == _pasteboard_change_count)
 +	{
@@ -801,10 +905,10 @@ index e16ddee..81b0f5d 100644
  		return;
 +	}
  
-+	[_remote_clipboard_text release];
-+	_remote_clipboard_text = nil;
++	[self forgetRemoteClipboard];
  	_pasteboard_change_count = [pasteboard changeCount];
- 	[_session sendClipboardHasText:[pasteboard hasStrings]];
+-	[_session sendClipboardHasText:[pasteboard hasStrings]];
++	[_session sendClipboardHasText:[pasteboard hasStrings] image:[pasteboard hasImages]];
  }
  
  - (void)applicationDidEnterBackground:(NSNotification *)notification
@@ -822,7 +926,7 @@ index e16ddee..81b0f5d 100644
  	// keeps the connection alive for a short visit to another app
  	// after a longer one the session will reconnect
  	[self endBackgroundTask];
-@@ -1004,6 +1169,24 @@
+@@ -1004,6 +1166,24 @@
  	[self cancelRemoteResize];
  }
  
@@ -847,7 +951,7 @@ index e16ddee..81b0f5d 100644
  - (void)applicationWillEnterForeground:(NSNotification *)notification
  {
  	[self endBackgroundTask];
-@@ -1117,6 +1300,11 @@
+@@ -1117,6 +1297,11 @@
  	    [gesture state] != UIGestureRecognizerStateChanged)
  		return;
  
@@ -859,7 +963,7 @@ index e16ddee..81b0f5d 100644
  	[self moveCursorToSessionViewPosition:[gesture locationInView:_session_view]];
  }
  
-@@ -1150,20 +1338,59 @@
+@@ -1150,20 +1335,58 @@
  
  - (void)handleScroll:(UIPanGestureRecognizer *)gesture
  {
@@ -921,12 +1025,12 @@ index e16ddee..81b0f5d 100644
  - (void)handleSingle3FingersTap:(UITapGestureRecognizer *)gesture
  {
  	[_session setToolbarVisible:![_session toolbarVisible]];
- 	[self showSessionToolbar:[_session toolbarVisible]];
-+	[self layoutStatsHud];
+-	[self showSessionToolbar:[_session toolbarVisible]];
++	[_session_menu setShown:[_session toolbarVisible]];
  }
  
  - (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction
-@@ -1175,11 +1402,15 @@
+@@ -1175,11 +1398,15 @@
  - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
         shouldReceiveTouch:(UITouch *)touch
  {
@@ -943,7 +1047,7 @@ index e16ddee..81b0f5d 100644
  	_pointer_is_indirect = ([touch type] == UITouchTypeIndirectPointer);
  
  	// the long press maps to a right-click / drag for touch input, which a connected
-@@ -1388,9 +1619,10 @@
+@@ -1388,9 +1615,10 @@
  	    sessionFrame.size.width <= 0.0f || sessionFrame.size.height <= 0.0f)
  		return;
  
@@ -957,7 +1061,66 @@ index e16ddee..81b0f5d 100644
  
  	[_session_scrollview
  	    setContentSize:CGSizeMake(MAX(viewportSize.width, sessionFrame.size.width),
-@@ -1509,17 +1741,24 @@
+@@ -1403,6 +1631,7 @@
+ 	UIEdgeInsets inset = [_session_scrollview contentInset];
+ 	inset.bottom = overlap;
+ 	[_session_scrollview setContentInset:inset];
++	[self layoutSessionMenu];
+ 
+ 	CGPoint offset = [_session_scrollview contentOffset];
+ 	CGFloat viewportHeight = [_session_scrollview bounds].size.height;
+@@ -1424,45 +1653,12 @@
+ 	[_session_scrollview setContentOffset:offset animated:YES];
+ }
+ 
+-- (void)showSessionToolbar:(BOOL)show
++- (void)layoutSessionMenu
+ {
+-	// already shown or hidden?
+-	if (_session_toolbar_visible == show)
+-		return;
+-
+-	// Offset by the safe-area insets so the toolbar/buttons are not hidden behind
+-	// the status bar / notch / Dynamic Island on modern devices (and side notch
+-	// in landscape).
+-	UIEdgeInsets safe = [[self view] safeAreaInsets];
+-	// devices without a notch (e.g. iPad) have no top inset once the status bar is hidden,
+-	// so keep at least the system margin to the top edge
+-	safe.top = MAX(safe.top, [self systemMinimumLayoutMargins].leading);
+-	CGFloat toolbarWidth = [[self view] bounds].size.width - safe.left - safe.right;
+-
+-	if (show)
+-	{
+-		[UIView animateWithDuration:0.4
+-		                      delay:0.0
+-		                    options:UIViewAnimationOptionCurveLinear
+-		                 animations:^{
+-			                 [_session_toolbar setFrame:CGRectMake(safe.left, safe.top,
+-			                                                       toolbarWidth, TOOLBAR_HEIGHT)];
+-		                 }
+-		                 completion:nil];
+-		_session_toolbar_visible = YES;
+-	}
+-	else
+-	{
+-		[UIView animateWithDuration:0.4
+-		                      delay:0.0
+-		                    options:UIViewAnimationOptionCurveLinear
+-		                 animations:^{
+-			                 [_session_toolbar setFrame:CGRectMake(safe.left, -TOOLBAR_HEIGHT,
+-			                                                       toolbarWidth, TOOLBAR_HEIGHT)];
+-		                 }
+-		                 completion:nil];
+-		_session_toolbar_visible = NO;
+-	}
++	const UIEdgeInsets safe = [[self view] safeAreaInsets];
++	const CGRect bounds = [[self view] bounds];
++	[_session_menu setArea:UIEdgeInsetsInsetRect(bounds, safe)
++	         visibleBottom:CGRectGetMaxY(bounds) - [_session_scrollview contentInset].bottom];
+ }
+ 
+ - (void)initGestureRecognizers
+@@ -1509,20 +1705,27 @@
  
  	// Mouse wheel and trackpad scrolling are forwarded as remote wheel events. Setting a
  	// scroll type mask lets this pan recognizer receive pointer scroll device events.
@@ -986,8 +1149,12 @@ index e16ddee..81b0f5d 100644
 +	[doubleLongPressRecognizer setDelegate:self];
  	[doubleLongPressRecognizer setMinimumPressDuration:0.3];
  
- 	// 3 finger, single tap gesture for showing/hiding the toolbar
-@@ -1530,7 +1769,7 @@
+-	// 3 finger, single tap gesture for showing/hiding the toolbar
++	// 3 finger, single tap gesture for showing/hiding the session menu
+ 	UITapGestureRecognizer *single3FingersTapRecognizer = [[[UITapGestureRecognizer alloc]
+ 	    initWithTarget:self
+ 	            action:@selector(handleSingle3FingersTap:)] autorelease];
+@@ -1530,7 +1733,7 @@
  	[single3FingersTapRecognizer setNumberOfTouchesRequired:3];
  	[singleTapRecognizer requireGestureRecognizerToFail:longPressRecognizer];
  
@@ -996,7 +1163,7 @@ index e16ddee..81b0f5d 100644
  	[[_session_scrollview panGestureRecognizer] setMinimumNumberOfTouches:2];
  
  	// add gestures to scroll view
-@@ -1539,11 +1778,12 @@
+@@ -1539,11 +1742,12 @@
  	[_session_scrollview addGestureRecognizer:mousePanRecognizer];
  	[_session_scrollview addGestureRecognizer:hoverRecognizer];
  	[_session_scrollview addGestureRecognizer:secondaryTapRecognizer];
@@ -1011,7 +1178,7 @@ index e16ddee..81b0f5d 100644
  	UIPointerInteraction *pointerInteraction =
  	    [[[UIPointerInteraction alloc] initWithDelegate:self] autorelease];
  	[_session_view addInteraction:pointerInteraction];
-@@ -1627,9 +1867,7 @@
+@@ -1627,9 +1831,7 @@
  		_cursor_view_position = CGPointMake(MAX(viewSize.width - 1.0, 0.0) * 0.5,
  		                                    MAX(viewSize.height - 1.0, 0.0) * 0.5);
  		_has_cursor_view_position = YES;
@@ -1021,7 +1188,7 @@ index e16ddee..81b0f5d 100644
  
  	return _cursor_view_position;
  }
-@@ -1648,8 +1886,6 @@
+@@ -1648,8 +1850,6 @@
  	_has_cursor_view_position = YES;
  	_has_user_moved_cursor = YES;
  
@@ -1030,7 +1197,7 @@ index e16ddee..81b0f5d 100644
  	[self handleMouseMoveForPosition:position];
  }
  
-@@ -1660,23 +1896,88 @@
+@@ -1660,23 +1860,88 @@
  	_has_cursor_view_position = YES;
  	_has_user_moved_cursor = YES;
  
@@ -1123,7 +1290,7 @@ index e16ddee..81b0f5d 100644
  }
  
  - (BOOL)isKeyboardActive
-@@ -1718,4 +2019,82 @@
+@@ -1718,4 +1983,79 @@
  	                                         : (IsPad() ? 320.0 : 290.0);
  }
  
@@ -1144,9 +1311,7 @@ index e16ddee..81b0f5d 100644
 +
 +	UIEdgeInsets safe = [[self view] safeAreaInsets];
 +	const CGFloat margin = 12.0;
-+	CGFloat topY = MAX(safe.top, 8.0) + margin;
-+	if (_session_toolbar_visible)
-+		topY += TOOLBAR_HEIGHT + 6.0;
++	const CGFloat topY = MAX(safe.top, 8.0) + margin;
 +
 +	const CGFloat maxWidth =
 +	    MAX(220.0, [[self view] bounds].size.width - safe.left - safe.right - (margin * 2.0));
@@ -1155,7 +1320,6 @@ index e16ddee..81b0f5d 100644
 +	const CGFloat boxH = MAX(44.0, ceil(fitted.height));
 +	const CGFloat boxX = [[self view] bounds].size.width - safe.right - margin - boxW;
 +	[_stats_hud_label setFrame:CGRectMake(MAX(safe.left + margin, boxX), topY, boxW, boxH)];
-+	[[self view] bringSubviewToFront:_stats_hud_label];
 +}
 +
 +- (void)updateStatsHud:(NSTimer *)timer
@@ -1223,8 +1387,114 @@ index 63a1fdd..c828bce 100644
  		<key>enable_tsg_settings</key>
  		<false/>
  		<key>tsg_hostname</key>
+diff --git a/client/iOS/FreeRDP/ios_cliprdr.m b/client/iOS/FreeRDP/ios_cliprdr.m
+index 97e0655..187db37 100644
+--- a/client/iOS/FreeRDP/ios_cliprdr.m
++++ b/client/iOS/FreeRDP/ios_cliprdr.m
+@@ -32,6 +32,17 @@
+ #include "ios_cliprdr.h"
+ #include "ios_freerdp_ui.h"
+ 
++// ids of named formats are up to the sender
++#define IOS_CF_PNG 0xD010
++#define IOS_PNG_NAME "image/png"
++#define IOS_JPEG_NAME "image/jpeg"
++
++static BOOL ios_cliprdr_is_image(const CLIPRDR_FORMAT *format)
++{
++	return format->formatName && ((strcmp(format->formatName, IOS_PNG_NAME) == 0) ||
++	                              (strcmp(format->formatName, IOS_JPEG_NAME) == 0));
++}
++
+ static void ios_cliprdr_free_formats(CLIPRDR_FORMAT *formats, UINT32 numFormats)
+ {
+ 	if (!formats)
+@@ -45,7 +56,8 @@ static void ios_cliprdr_free_formats(CLIPRDR_FORMAT *formats, UINT32 numFormats)
+ 
+ UINT ios_cliprdr_send_client_format_list(CliprdrClientContext *cliprdr)
+ {
+-	CLIPRDR_FORMAT format = WINPR_C_ARRAY_INIT;
++	CLIPRDR_FORMAT formats[2] = WINPR_C_ARRAY_INIT;
++	UINT32 numFormats = 0;
+ 	CLIPRDR_FORMAT_LIST formatList = WINPR_C_ARRAY_INIT;
+ 
+ 	if (!cliprdr || !cliprdr->ClientFormatList)
+@@ -56,12 +68,18 @@ UINT ios_cliprdr_send_client_format_list(CliprdrClientContext *cliprdr)
+ 	if (!afc)
+ 		return ERROR_INVALID_PARAMETER;
+ 
+-	// Only announce the text; it is read from the pasteboard when the server requests it, since
++	// Only announce the content; it is read from the pasteboard when the server requests it, since
+ 	// reading another app's pasteboard can show the paste permission alert.
+-	format.formatId = CF_UNICODETEXT;
++	if (afc->clipboardHasText)
++		formats[numFormats++].formatId = CF_UNICODETEXT;
++	if (afc->clipboardHasImage)
++	{
++		formats[numFormats].formatId = IOS_CF_PNG;
++		formats[numFormats++].formatName = IOS_PNG_NAME;
++	}
+ 	formatList.common.msgFlags = 0;
+-	formatList.numFormats = afc->clipboardHasText ? 1 : 0;
+-	formatList.formats = &format;
++	formatList.numFormats = numFormats;
++	formatList.formats = formats;
+ 	formatList.common.msgType = CB_FORMAT_LIST;
+ 	return cliprdr->ClientFormatList(cliprdr, &formatList);
+ }
+@@ -239,6 +257,7 @@ static UINT ios_cliprdr_server_format_list(CliprdrClientContext *cliprdr,
+ 
+ 	BOOL unicode = FALSE;
+ 	BOOL text = FALSE;
++	const CLIPRDR_FORMAT *image = nullptr;
+ 	for (UINT32 index = 0; index < afc->numServerFormats; index++)
+ 	{
+ 		format = &(afc->serverFormats[index]);
+@@ -248,12 +267,18 @@ static UINT ios_cliprdr_server_format_list(CliprdrClientContext *cliprdr,
+ 
+ 		else if (format->formatId == CF_TEXT)
+ 			text = TRUE;
++
++		else if (ios_cliprdr_is_image(format) &&
++		         (!image || (strcmp(format->formatName, IOS_PNG_NAME) == 0)))
++			image = format;
+ 	}
+ 
+ 	if (unicode)
+ 		return ios_cliprdr_send_client_format_data_request(cliprdr, CF_UNICODETEXT);
+ 	if (text)
+ 		return ios_cliprdr_send_client_format_data_request(cliprdr, CF_TEXT);
++	if (image)
++		return ios_cliprdr_send_client_format_data_request(cliprdr, image->formatId);
+ 	return CHANNEL_RC_OK;
+ }
+ 
+@@ -343,6 +368,8 @@ ios_cliprdr_server_format_data_request(CliprdrClientContext *cliprdr,
+ 			free(text);
+ 		}
+ 	}
++	else if (formatId == IOS_CF_PNG)
++		data = ios_ui_get_clipboard_image((rdpContext *)afc, &size);
+ 
+ 	response.common.msgFlags = CB_RESPONSE_OK;
+ 	response.common.dataLen = size;
+@@ -406,6 +433,14 @@ ios_cliprdr_server_format_data_response(CliprdrClientContext *cliprdr,
+ 	const UINT32 formatId = format->formatId;
+ 	const UINT32 size = formatDataResponse->common.dataLen;
+ 
++	if (ios_cliprdr_is_image(format))
++	{
++		(void)SetEvent(afc->clipboardRequestEvent);
++		if (size > 0)
++			ios_ui_set_clipboard_image(&afc->_p, formatDataResponse->requestedFormatData, size);
++		return CHANNEL_RC_OK;
++	}
++
+ 	ClipboardLock(afc->clipboard);
+ 	if (!ClipboardSetData(afc->clipboard, formatId, formatDataResponse->requestedFormatData, size))
+ 	{
 diff --git a/client/iOS/FreeRDP/ios_freerdp.h b/client/iOS/FreeRDP/ios_freerdp.h
-index 7b29d58..4268802 100644
+index 7b29d58..19593b4 100644
 --- a/client/iOS/FreeRDP/ios_freerdp.h
 +++ b/client/iOS/FreeRDP/ios_freerdp.h
 @@ -17,6 +17,10 @@
@@ -1238,7 +1508,15 @@ index 7b29d58..4268802 100644
  
  @class RDPSession, RDPSessionView;
  
-@@ -40,6 +44,7 @@ typedef struct mf_context
+@@ -32,6 +36,7 @@ typedef struct mf_context
+ 
+ 	BOOL clipboardSync;
+ 	BOOL clipboardHasText;
++	BOOL clipboardHasImage;
+ 	wClipboard *clipboard;
+ 	UINT32 numServerFormats;
+ 	UINT32 requestedFormatId;
+@@ -40,6 +45,7 @@ typedef struct mf_context
  	CliprdrClientContext *cliprdr;
  	UINT32 clipboardCapabilities;
  
@@ -1246,7 +1524,7 @@ index 7b29d58..4268802 100644
  	DispClientContext *disp;
  	BOOL dispActivated;
  } mfContext;
-@@ -58,9 +63,17 @@ struct mf_info
+@@ -58,9 +64,19 @@ struct mf_info
  	CGContextRef bitmap_context;
  
  	// Events
@@ -1256,6 +1534,7 @@ index 7b29d58..4268802 100644
  	HANDLE handle;
 +	UINT32 mergedMoves;
 +	pcRdpgfxDecodeResult reportDecode;
++	pcRdpgfxCapsAdvertise advertiseCaps;
 +	BOOL background;
 +	BOOL awaitingPicture;
 +	UINT32 failedPictures;
@@ -1263,11 +1542,12 @@ index 7b29d58..4268802 100644
 +	UINT16 pictureCodec; // RDPGFX_CODECID_* of the last decoded picture
 +	UINT32 failedCodec;  // AV1 or HEVC pictures in a row that did not decode
 +	UINT16 dropCodec;    // reconnect without it, 0 for none
++	BOOL avoid10BitAV1;  // it did not decode
  
  	// Tracking connection state
  	volatile TSXConnectionState connection_state;
 diff --git a/client/iOS/FreeRDP/ios_freerdp.m b/client/iOS/FreeRDP/ios_freerdp.m
-index d43b8b8..9ac9081 100644
+index d43b8b8..cae12d9 100644
 --- a/client/iOS/FreeRDP/ios_freerdp.m
 +++ b/client/iOS/FreeRDP/ios_freerdp.m
 @@ -9,6 +9,7 @@
@@ -1278,7 +1558,16 @@ index d43b8b8..9ac9081 100644
  #import <winpr/clipboard.h>
  
  #import <freerdp/gdi/gdi.h>
-@@ -42,6 +43,108 @@ typedef struct
+@@ -20,6 +21,8 @@
+ #import <freerdp/gdi/gfx.h>
+ #import <freerdp/client/cliprdr.h>
+ 
++#import <VideoToolbox/VideoToolbox.h>
++
+ #import "ios_freerdp.h"
+ #import "ios_freerdp_ui.h"
+ #import "ios_freerdp_events.h"
+@@ -42,6 +45,176 @@ typedef struct
  
  #pragma mark Connection helpers
  
@@ -1359,6 +1648,68 @@ index d43b8b8..9ac9081 100644
 +	}
 +}
 +
++// Whether the hardware decodes AV1 with 10 bit samples, which it does not have to for 8 bit.
++static BOOL ios_decodes_10bit_av1(void)
++{
++	static BOOL supported = FALSE;
++	static dispatch_once_t once;
++	dispatch_once(&once, ^{
++		if (@available(iOS 17.0, *))
++		{
++			// The av1C box of a stream with 2752x2112 pixels, main profile and full range. Its
++			// last 16 bytes are the sequence header.
++			static const UInt8 av1c[] = { 0x81, 0x0d, 0x4c, 0x00, 0x0a, 0x0e, 0x00, 0x00, 0x00, 0x6a,
++				                          0xee, 0xaf, 0xe0, 0xfc, 0x00, 0x3a, 0x02, 0x02, 0x03, 0x08 };
++			NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
++			NSDictionary *extensions = @{
++				(id)kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms :
++				    @{ @"av1C" : [NSData dataWithBytes:av1c length:sizeof(av1c)] },
++				(id)kCMFormatDescriptionExtension_FullRangeVideo : @YES
++			};
++			NSDictionary *decoder = @{
++				(id)kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder : @YES
++			};
++			NSDictionary *picture = @{
++				(id)kCVPixelBufferPixelFormatTypeKey :
++				    @(kCVPixelFormatType_420YpCbCr10BiPlanarFullRange),
++				(id)kCVPixelBufferMetalCompatibilityKey : @YES
++			};
++			CMVideoFormatDescriptionRef format = NULL;
++			VTDecompressionSessionRef session = NULL;
++			if (CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kCMVideoCodecType_AV1, 2752, 2112,
++			                                   (CFDictionaryRef)extensions, &format) == noErr)
++			{
++				supported = VTDecompressionSessionCreate(
++				                kCFAllocatorDefault, format, (CFDictionaryRef)decoder,
++				                (CFDictionaryRef)picture, NULL, &session) == noErr;
++				CFRelease(format);
++			}
++			if (session)
++			{
++				VTDecompressionSessionInvalidate(session);
++				CFRelease(session);
++			}
++			[pool release];
++		}
++		WLog_INFO(TAG, "10 bit AV1 decoder: %s", supported ? "yes" : "no");
++	});
++	return supported;
++}
++
++static UINT ios_advertise_caps(RdpgfxClientContext *gfx, const RDPGFX_CAPS_ADVERTISE_PDU *caps)
++{
++	mfInfo *mfi = MFI_FROM_INSTANCE(((rdpGdi *)gfx->custom)->context->instance);
++	if (!mfi->avoid10BitAV1)
++	{
++		for (UINT16 i = 0; i < caps->capsSetCount; i++)
++		{
++			if (caps->capsSets[i].version == RDPGFX_CAPVERSION_FRDP_1 && ios_decodes_10bit_av1())
++				caps->capsSets[i].flags |= RDPGFX_CAPS_FLAG_AV1_10BIT_SUPPORTED;
++		}
++	}
++	return mfi->advertiseCaps(gfx, caps);
++}
++
 +static BOOL ios_needs_video_recovery(mfInfo *mfi)
 +{
 +	@synchronized(mfi->events)
@@ -1368,11 +1719,17 @@ index d43b8b8..9ac9081 100644
 +			const BOOL av1 = mfi->dropCodec == RDPGFX_CODECID_AV1;
 +			mfi->dropCodec = 0;
 +			mfi->failedCodec = 0;
++			mfi->recoveries++;
++			if (av1 && !mfi->avoid10BitAV1 && ios_decodes_10bit_av1())
++			{
++				WLog_WARN(TAG, "AV1 does not decode, reconnecting without 10 bit samples");
++				mfi->avoid10BitAV1 = TRUE;
++				return TRUE;
++			}
 +			WLog_WARN(TAG, "%s does not decode, reconnecting without it", av1 ? "AV1" : "HEVC");
 +			if (!freerdp_settings_set_bool(mfi->_context->settings,
 +			                               av1 ? FreeRDP_GfxCodecAV1 : FreeRDP_GfxCodecHEVC, FALSE))
 +				return FALSE;
-+			mfi->recoveries++;
 +			return TRUE;
 +		}
 +		if (mfi->background || !mfi->awaitingPicture || mfi->failedPictures < 2)
@@ -1387,7 +1744,7 @@ index d43b8b8..9ac9081 100644
  static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConnectedEventArgs *e)
  {
  	WLog_INFO(TAG, "ios_OnChannelConnectedEventHandler, channel %s", e->name);
-@@ -63,6 +166,16 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
+@@ -63,6 +236,21 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
  		{
  			if (!gdi_graphics_pipeline_init(afc->_p.gdi, (RdpgfxClientContext *)e->pInterface))
  				WLog_ERR(TAG, "gdi_graphics_pipeline_init failed");
@@ -1399,12 +1756,17 @@ index d43b8b8..9ac9081 100644
 +					afc->mfi->reportDecode = gfx->DecodeResult;
 +					gfx->DecodeResult = ios_decode_result;
 +				}
++				if (gfx->CapsAdvertise != ios_advertise_caps)
++				{
++					afc->mfi->advertiseCaps = gfx->CapsAdvertise;
++					gfx->CapsAdvertise = ios_advertise_caps;
++				}
 +				gfx->VideoPicture = ios_video_picture;
 +			}
  		}
  		else
  		{
-@@ -78,6 +191,8 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
+@@ -78,6 +266,8 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
  	{
  		ios_disp_init(afc, (DispClientContext *)e->pInterface);
  	}
@@ -1413,7 +1775,7 @@ index d43b8b8..9ac9081 100644
  }
  
  static void ios_OnChannelDisconnectedEventHandler(void *context,
-@@ -100,7 +215,12 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
+@@ -100,7 +290,14 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
  	{
  		if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
  		{
@@ -1421,13 +1783,15 @@ index d43b8b8..9ac9081 100644
 +			RdpgfxClientContext *gfx = (RdpgfxClientContext *)e->pInterface;
 +			if (gfx->DecodeResult == ios_decode_result)
 +				gfx->DecodeResult = afc->mfi->reportDecode;
++			if (gfx->CapsAdvertise == ios_advertise_caps)
++				gfx->CapsAdvertise = afc->mfi->advertiseCaps;
 +			// The session keeps its last picture on screen until the next connection resets it.
 +			gfx->VideoPicture = nullptr;
 +			gdi_graphics_pipeline_uninit(afc->_p.gdi, gfx);
  		}
  		else
  		{
-@@ -116,6 +236,8 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
+@@ -116,6 +313,8 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
  	{
  		ios_disp_uninit(afc, (DispClientContext *)e->pInterface);
  	}
@@ -1436,7 +1800,7 @@ index d43b8b8..9ac9081 100644
  }
  
  static BOOL ios_pre_connect(freerdp *instance)
-@@ -134,6 +256,9 @@ static BOOL ios_pre_connect(freerdp *instance)
+@@ -134,6 +333,9 @@ static BOOL ios_pre_connect(freerdp *instance)
  	                               Password && (Password && (strlen(Password) > 0))))
  		return FALSE;
  
@@ -1446,7 +1810,7 @@ index d43b8b8..9ac9081 100644
  	if (!freerdp_settings_set_bool(settings, FreeRDP_GrabMouse, TRUE))
  		return FALSE;
  
-@@ -376,7 +501,7 @@ int ios_run_freerdp(freerdp *instance)
+@@ -376,7 +578,7 @@ int ios_run_freerdp(freerdp *instance)
  
  	mfi->connection_state = TSXConnectionConnected;
  	// Connection main loop
@@ -1455,7 +1819,7 @@ index d43b8b8..9ac9081 100644
  
  	while (!freerdp_shall_disconnect_context(instance->context))
  	{
-@@ -385,14 +510,14 @@ int ios_run_freerdp(freerdp *instance)
+@@ -385,14 +587,14 @@ int ios_run_freerdp(freerdp *instance)
  		HANDLE handles[MAXIMUM_WAIT_OBJECTS] = WINPR_C_ARRAY_INIT;
  		pool = [[NSAutoreleasePool alloc] init];
  
@@ -1472,7 +1836,7 @@ index d43b8b8..9ac9081 100644
  
  		status = WaitForMultipleObjects(nCount, handles, FALSE, INFINITE);
  
-@@ -409,18 +534,29 @@ int ios_run_freerdp(freerdp *instance)
+@@ -409,18 +611,29 @@ int ios_run_freerdp(freerdp *instance)
  			break;
  		}
  
@@ -1507,7 +1871,7 @@ index d43b8b8..9ac9081 100644
  	CGContextRelease(mfi->bitmap_context);
  	mfi->bitmap_context = nullptr;
  	mfi->connection_state = TSXConnectionDisconnected;
-@@ -449,7 +585,7 @@ static BOOL ios_client_new(freerdp *instance, rdpContext *context)
+@@ -449,7 +662,7 @@ static BOOL ios_client_new(freerdp *instance, rdpContext *context)
  	ctx->mfi->_context = context;
  	ctx->mfi->instance = instance;
  
@@ -1516,7 +1880,7 @@ index d43b8b8..9ac9081 100644
  		return FALSE;
  
  	instance->PreConnect = ios_pre_connect;
-@@ -471,7 +607,7 @@ static void ios_client_free(freerdp *instance, rdpContext *context)
+@@ -471,7 +684,7 @@ static void ios_client_free(freerdp *instance, rdpContext *context)
  		return;
  
  	mfi = ((mfContext *)context)->mfi;
@@ -1546,10 +1910,10 @@ index a3c76a0..cf75b52 100644
  
  #endif /* IOS_RDP_EVENT_H */
 diff --git a/client/iOS/FreeRDP/ios_freerdp_events.m b/client/iOS/FreeRDP/ios_freerdp_events.m
-index 2d9b6c2..c7f89b8 100644
+index 2d9b6c2..73781d5 100644
 --- a/client/iOS/FreeRDP/ios_freerdp_events.m
 +++ b/client/iOS/FreeRDP/ios_freerdp_events.m
-@@ -14,204 +14,228 @@
+@@ -14,204 +14,230 @@
  #include "ios_cliprdr.h"
  #include "ios_disp.h"
  
@@ -1765,6 +2129,7 @@ index 2d9b6c2..c7f89b8 100644
 -		return FALSE;
 +		event.kind = IOSClipboardState;
 +		event.x = [description[@"has_text"] boolValue];
++		event.y = [description[@"has_image"] boolValue];
  	}
 -
 -	// NSLog(@"reading %d bytes from input event pipe", archived_data_length);
@@ -1852,6 +2217,7 @@ index 2d9b6c2..c7f89b8 100644
 +			break;
 +		case IOSClipboardState:
 +			afc->clipboardHasText = event.x != 0;
++			afc->clipboardHasImage = event.y != 0;
 +			if (afc->cliprdr && afc->clipboardSync &&
 +			    ios_cliprdr_send_client_format_list(afc->cliprdr) != CHANNEL_RC_OK)
 +				NSLog(@"Clipboard update failed");
@@ -1939,8 +2305,24 @@ index 2d9b6c2..c7f89b8 100644
 +	if (mfi->handle)
 +		(void)CloseHandle(mfi->handle);
  }
+diff --git a/client/iOS/FreeRDP/ios_freerdp_ui.h b/client/iOS/FreeRDP/ios_freerdp_ui.h
+index 9542c6b..9e57f68 100644
+--- a/client/iOS/FreeRDP/ios_freerdp_ui.h
++++ b/client/iOS/FreeRDP/ios_freerdp_ui.h
+@@ -43,4 +43,11 @@ void ios_ui_set_clipboard_text(rdpContext* context, const char* text, size_t siz
+ WINPR_ATTR_MALLOC(free, 1)
+ char* ios_ui_get_clipboard_text(rdpContext* context);
+ 
++// image is PNG or JPEG
++void ios_ui_set_clipboard_image(rdpContext* context, const BYTE* image, size_t size);
++
++// PNG, scaled down if it would take too long to send
++WINPR_ATTR_MALLOC(free, 1)
++BYTE* ios_ui_get_clipboard_image(rdpContext* context, UINT32* size);
++
+ void ios_allocate_display_buffer(mfInfo* mfi);
 diff --git a/client/iOS/FreeRDP/ios_freerdp_ui.m b/client/iOS/FreeRDP/ios_freerdp_ui.m
-index 59eb05a..b542314 100644
+index 59eb05a..023f750 100644
 --- a/client/iOS/FreeRDP/ios_freerdp_ui.m
 +++ b/client/iOS/FreeRDP/ios_freerdp_ui.m
 @@ -210,10 +210,7 @@ BOOL ios_ui_end_paint(rdpContext *context)
@@ -1955,6 +2337,215 @@ index 59eb05a..b542314 100644
  
  	return TRUE;
  }
+@@ -246,6 +243,9 @@ BOOL ios_ui_resize_window(rdpContext *context)
+ #pragma mark -
+ #pragma mark Clipboard
+ 
++// takes 2.5 seconds with 10 Mbit/s
++#define MAX_CLIPBOARD_IMAGE_SIZE (3 * 1024 * 1024)
++
+ void ios_ui_set_clipboard_text(rdpContext *context, const char *text, size_t size)
+ {
+ 	WINPR_ASSERT(context);
+@@ -283,6 +283,85 @@ char *ios_ui_get_clipboard_text(rdpContext *context)
+ 	return result;
+ }
+ 
++void ios_ui_set_clipboard_image(rdpContext *context, const BYTE *image, size_t size)
++{
++	WINPR_ASSERT(context);
++
++	mfInfo *mfi = MFI_FROM_INSTANCE(context->instance);
++	WINPR_ASSERT(mfi);
++
++	NSData *data = [[NSData alloc] initWithBytes:image length:size];
++	[mfi->session performSelectorOnMainThread:@selector(setRemoteClipboardImage:)
++	                               withObject:data
++	                            waitUntilDone:NO];
++	[data release];
++}
++
++// Screenshots of the iPad are sent as they are. Photos are larger, and would hold up the input
++// that has to wait behind them. gnome-remote-desktop also gives up after 14 seconds.
++static NSData *ios_create_small_png(UIImage *image)
++{
++	const double maxPixels = 6.0e6;
++	const double width = [image size].width * [image scale];
++	const double height = [image size].height * [image scale];
++	if (width < 1.0 || height < 1.0)
++		return nil;
++
++	UIGraphicsImageRendererFormat *format =
++	    [[[UIGraphicsImageRendererFormat alloc] init] autorelease];
++	[format setScale:1.0];
++	[format setPreferredRange:UIGraphicsImageRendererFormatRangeStandard];
++
++	double factor = MIN(1.0, sqrt(maxPixels / (width * height)));
++	for (int i = 0; i < 4; i++)
++	{
++		const CGRect rect =
++		    CGRectMake(0.0, 0.0, MAX(1.0, round(width * factor)), MAX(1.0, round(height * factor)));
++		UIGraphicsImageRenderer *renderer =
++		    [[[UIGraphicsImageRenderer alloc] initWithSize:rect.size format:format] autorelease];
++		NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *unused) {
++			(void)unused;
++			[image drawInRect:rect];
++		}];
++		if ([png length] <= MAX_CLIPBOARD_IMAGE_SIZE)
++			return png;
++		factor *= 0.9 * sqrt((double)MAX_CLIPBOARD_IMAGE_SIZE / (double)[png length]);
++	}
++	return nil;
++}
++
++BYTE *ios_ui_get_clipboard_image(rdpContext *context, UINT32 *size)
++{
++	WINPR_ASSERT(context);
++	WINPR_ASSERT(size);
++
++	mfInfo *mfi = MFI_FROM_INSTANCE(context->instance);
++	WINPR_ASSERT(mfi);
++
++	// called on the cliprdr channel thread, which has no autorelease pool
++	NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
++	NSMutableDictionary *params = [NSMutableDictionary dictionary];
++	[mfi->session performSelectorOnMainThread:@selector(sessionRequestsClipboardImageWithParams:)
++	                               withObject:params
++	                            waitUntilDone:YES];
++
++	NSData *png = [params objectForKey:@"png"];
++	if (!png || [png length] > MAX_CLIPBOARD_IMAGE_SIZE)
++	{
++		UIImage *image = png ? [UIImage imageWithData:png] : [params objectForKey:@"image"];
++		png = image ? ios_create_small_png(image) : nil;
++	}
++
++	BYTE *result = [png length] > 0 ? malloc([png length]) : nullptr;
++	if (result)
++	{
++		memcpy(result, [png bytes], [png length]);
++		*size = (UINT32)[png length];
++	}
++	[pool release];
++	return result;
++}
++
+ #pragma mark -
+ #pragma mark Exported
+ 
+diff --git a/client/iOS/Misc/EdgePlacement.c b/client/iOS/Misc/EdgePlacement.c
+new file mode 100644
+index 0000000..1a2ebf7
+--- /dev/null
++++ b/client/iOS/Misc/EdgePlacement.c
+@@ -0,0 +1,61 @@
++/*
++ Places a control at the edges of an area
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#include "EdgePlacement.h"
++
++#include <math.h>
++
++static double get_fraction(double value, double first, double last)
++{
++	if (last <= first)
++		return 0.0;
++	return fmin(fmax((value - first) / (last - first), 0.0), 1.0);
++}
++
++EdgePlacement edge_placement_for_point(double x, double y, EdgeArea area)
++{
++	const double distances[] = { [EdgeLeft] = fabs(x - area.left),
++		                         [EdgeRight] = fabs(area.right - x),
++		                         [EdgeTop] = fabs(y - area.top),
++		                         [EdgeBottom] = fabs(area.bottom - y) };
++	EdgePlacement placement = { EdgeLeft, 0.0 };
++	for (int edge = EdgeRight; edge <= EdgeBottom; edge++)
++	{
++		if (distances[edge] < distances[placement.edge])
++			placement.edge = (Edge)edge;
++	}
++
++	if (placement.edge == EdgeLeft || placement.edge == EdgeRight)
++		placement.along = get_fraction(y, area.top, area.bottom);
++	else
++		placement.along = get_fraction(x, area.left, area.right);
++	return placement;
++}
++
++void edge_placement_get_point(EdgePlacement placement, EdgeArea area, double *x, double *y)
++{
++	const double along = isfinite(placement.along) ? fmin(fmax(placement.along, 0.0), 1.0) : 0.0;
++	*x = area.left + along * fmax(area.right - area.left, 0.0);
++	*y = area.top + along * fmax(area.bottom - area.top, 0.0);
++
++	switch (placement.edge)
++	{
++		case EdgeRight:
++			*x = area.right;
++			break;
++		case EdgeTop:
++			*y = area.top;
++			break;
++		case EdgeBottom:
++			*y = area.bottom;
++			break;
++		default:
++			*x = area.left;
++			break;
++	}
++}
+diff --git a/client/iOS/Misc/EdgePlacement.h b/client/iOS/Misc/EdgePlacement.h
+new file mode 100644
+index 0000000..8d46e07
+--- /dev/null
++++ b/client/iOS/Misc/EdgePlacement.h
+@@ -0,0 +1,40 @@
++/*
++ Places a control at the edges of an area
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#ifndef IFREERDP_EDGE_PLACEMENT_H
++#define IFREERDP_EDGE_PLACEMENT_H
++
++typedef enum
++{
++	EdgeLeft,
++	EdgeRight,
++	EdgeTop,
++	EdgeBottom
++} Edge;
++
++/* Independent of the size of the area, to find the same place again after it has changed */
++typedef struct
++{
++	Edge edge;
++	double along; /* from 0 (left or top) to 1 */
++} EdgePlacement;
++
++typedef struct
++{
++	double left;
++	double top;
++	double right;
++	double bottom;
++} EdgeArea;
++
++/* The place at the closest edge */
++EdgePlacement edge_placement_for_point(double x, double y, EdgeArea area);
++
++void edge_placement_get_point(EdgePlacement placement, EdgeArea area, double *x, double *y);
++
++#endif /* IFREERDP_EDGE_PLACEMENT_H */
 diff --git a/client/iOS/Misc/ScrollPrediction.c b/client/iOS/Misc/ScrollPrediction.c
 new file mode 100644
 index 0000000..2495ac0
@@ -2286,7 +2877,7 @@ index 5768b57..ba9af6b 100644
  {
  	if ([[self delegate] respondsToSelector:@selector(modifiersChangedForKeyboard:)])
 diff --git a/client/iOS/Models/RDPSession.h b/client/iOS/Models/RDPSession.h
-index f49df81..ab2f5df 100644
+index f49df81..6514edc 100644
 --- a/client/iOS/Models/RDPSession.h
 +++ b/client/iOS/Models/RDPSession.h
 @@ -10,8 +10,10 @@
@@ -2300,7 +2891,7 @@ index f49df81..ab2f5df 100644
  
  // forward declaration
  @class RDPSession;
-@@ -23,9 +25,23 @@
+@@ -23,9 +25,25 @@
  extern NSString *TSXSessionDidDisconnectNotification;
  extern NSString *TSXSessionDidFailToConnectNotification;
  
@@ -2315,6 +2906,8 @@ index f49df81..ab2f5df 100644
 +	CGRect scrolledArea; // where it did, on the desktop
 +} RDPSessionPicture;
 +
++// a picture with 10 instead of 8 bits per sample
++BOOL RDPSessionPictureIs10Bit(CVPixelBufferRef buffer);
 +void RDPSessionPictureRelease(RDPSessionPicture *picture);
 +
  // protocol for session notifications
@@ -2324,7 +2917,7 @@ index f49df81..ab2f5df 100644
  - (void)session:(RDPSession *)session didFailToConnect:(int)reason;
  - (void)sessionWillConnect:(RDPSession *)session;
  - (void)sessionDidConnect:(RDPSession *)session;
-@@ -37,6 +53,7 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -37,17 +55,20 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  - (void)sessionBitmapContextWillChange:(RDPSession *)session;
  - (void)sessionBitmapContextDidChange:(RDPSession *)session;
  - (void)session:(RDPSession *)session needsRedrawInRect:(CGRect)rect;
@@ -2332,7 +2925,20 @@ index f49df81..ab2f5df 100644
  - (void)session:(RDPSession *)session didSetRemoteCursor:(RDPCursor *)cursor;
  - (void)session:(RDPSession *)session didMoveRemoteCursor:(CGPoint)position;
  - (void)sessionDidHideRemoteCursor:(RDPSession *)session;
-@@ -69,6 +86,19 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ - (void)sessionDidSetDefaultRemoteCursor:(RDPSession *)session;
+ - (void)session:(RDPSession *)session didChangeRemoteClipboardText:(NSString *)text;
++- (void)session:(RDPSession *)session didChangeRemoteClipboardImage:(NSData *)image;
+ - (CGSize)sizeForFitScreenForSession:(RDPSession *)session;
+ 
+ - (void)session:(RDPSession *)session
+     requestsAuthenticationWithParams:(NSMutableDictionary *)params;
+ - (void)session:(RDPSession *)session verifyCertificateWithParams:(NSMutableDictionary *)params;
+ - (void)session:(RDPSession *)session requestsClipboardTextWithParams:(NSMutableDictionary *)params;
++- (void)session:(RDPSession *)session requestsClipboardImageWithParams:(NSMutableDictionary *)params;
+ 
+ @end
+ 
+@@ -69,6 +90,19 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  
  	// flag if the session is suspended
  	BOOL _suspended;
@@ -2352,7 +2958,7 @@ index f49df81..ab2f5df 100644
  
  	// flag that specifies whether the RDP toolbar is visible
  	BOOL _toolbar_visible;
-@@ -78,7 +108,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -78,7 +112,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  @property(readonly) ComputerBookmark *bookmark;
  @property(assign) id<RDPSessionDelegate> delegate;
  @property(assign) BOOL toolbarVisible;
@@ -2363,16 +2969,19 @@ index f49df81..ab2f5df 100644
  @property(readonly) NSCondition *uiRequestCompleted;
  
  // initialize a new session with the given bookmark
-@@ -103,6 +136,8 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -103,15 +140,31 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  
  // send input event to the server
  - (void)sendInputEvent:(NSDictionary *)event;
 +- (void)sendPointer:(UINT16)flags position:(CGPoint)position;
 +- (void)sendFinger:(UINT16)finger phase:(NSString *)phase position:(CGPoint)position;
  
- // tell the server whether the local clipboard has text
- - (void)sendClipboardHasText:(BOOL)hasText;
-@@ -111,7 +146,21 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+-// tell the server whether the local clipboard has text
+-- (void)sendClipboardHasText:(BOOL)hasText;
++// tell the server what the local clipboard has
++- (void)sendClipboardHasText:(BOOL)hasText image:(BOOL)hasImage;
+ 
+ // ask the server to change the desktop size
  - (void)sendMonitorLayoutWithSize:(CGSize)size;
  
  // session needs a refresh of its view
@@ -2395,7 +3004,18 @@ index f49df81..ab2f5df 100644
  
  // handle cursor updated event
  - (void)setRemoteCursor:(RDPCursor *)cursor;
-@@ -131,4 +180,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -119,8 +172,9 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ - (void)hideRemoteCursor;
+ - (void)setDefaultRemoteCursor;
+ 
+-// handle text copied on the server
++// handle text, or a PNG or JPEG image copied on the server
+ - (void)setRemoteClipboardText:(NSString *)text;
++- (void)setRemoteClipboardImage:(NSData *)image;
+ 
+ // get a small session screenshot
+ - (UIImage *)getScreenshotWithSize:(CGSize)size;
+@@ -131,4 +185,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  // returns the session's name (usually the label of the bookmark the session was created with)
  - (NSString *)sessionName;
  
@@ -2407,7 +3027,7 @@ index f49df81..ab2f5df 100644
 +
  @end
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index 44048ef..d07806f 100644
+index 44048ef..ae7766b 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
 @@ -12,6 +12,14 @@
@@ -2425,10 +3045,17 @@ index 44048ef..d07806f 100644
  #import "RDPSession.h"
  #import "RDPCursor.h"
  #import "TSXTypes.h"
-@@ -21,6 +29,13 @@
+@@ -21,6 +29,20 @@
  NSString *TSXSessionDidDisconnectNotification = @"TSXSessionDidDisconnect";
  NSString *TSXSessionDidFailToConnectNotification = @"TSXSessionDidFailToConnect";
  
++BOOL RDPSessionPictureIs10Bit(CVPixelBufferRef buffer)
++{
++	const OSType format = CVPixelBufferGetPixelFormatType(buffer);
++	return format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange ||
++	       format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
++}
++
 +void RDPSessionPictureRelease(RDPSessionPicture *picture)
 +{
 +	CVPixelBufferRelease(picture->buffer);
@@ -2439,7 +3066,7 @@ index 44048ef..d07806f 100644
  @interface RDPSession (Private)
  - (void)runSession;
  - (void)runSessionFinished:(NSNumber *)result;
-@@ -100,6 +115,9 @@ static void freeArguments(int argc, char **argv)
+@@ -100,6 +122,9 @@ static void freeArguments(int argc, char **argv)
  	_toolbar_visible = YES;
  	_freerdp = ios_freerdp_new();
  	_ui_request_completed = [[NSCondition alloc] init];
@@ -2449,7 +3076,7 @@ index 44048ef..d07806f 100644
  	BOOL connected_via_3g = ![bookmark conntectedViaWLAN];
  
  	if (!addArgument(&argc, &argv, "iFreeRDP"))
-@@ -162,24 +180,48 @@ static void freeArguments(int argc, char **argv)
+@@ -162,24 +187,48 @@ static void freeArguments(int argc, char **argv)
  			goto out_free;
  	}
  
@@ -2511,7 +3138,7 @@ index 44048ef..d07806f 100644
  
  	if (!addArgument(&argc, &argv, "/cache:bitmap:on,glyph:on"))
  		goto out_free;
-@@ -244,6 +286,10 @@ static void freeArguments(int argc, char **argv)
+@@ -244,6 +293,10 @@ static void freeArguments(int argc, char **argv)
  			break;
  	}
  
@@ -2522,7 +3149,7 @@ index 44048ef..d07806f 100644
  	// ts gateway settings
  	if ([_params boolForKey:@"enable_tsg_settings"])
  	{
-@@ -290,6 +336,10 @@ out_free:
+@@ -290,6 +343,10 @@ out_free:
  	[_params release];
  	[_ui_request_completed release];
  	ios_freerdp_free(_freerdp);
@@ -2533,7 +3160,7 @@ index 44048ef..d07806f 100644
  	[super dealloc];
  }
  
-@@ -392,16 +442,40 @@ out_free:
+@@ -392,20 +449,46 @@ out_free:
  #pragma mark -
  #pragma mark Input events
  
@@ -2568,7 +3195,8 @@ index 44048ef..d07806f 100644
  		ios_events_send([self mfi], eventDescriptor);
  }
  
- - (void)sendClipboardHasText:(BOOL)hasText
+-- (void)sendClipboardHasText:(BOOL)hasText
++- (void)sendClipboardHasText:(BOOL)hasText image:(BOOL)hasImage
  {
  	// not sendInputEvent: the first check runs in sessionDidConnect, before the state is
 -	// connected; the event waits in the pipe until the run loop starts
@@ -2576,7 +3204,14 @@ index 44048ef..d07806f 100644
  	ios_events_send([self mfi],
  	                [NSDictionary dictionaryWithObjectsAndKeys:@"clipboard", @"type",
  	                                                           [NSNumber numberWithBool:hasText],
-@@ -420,10 +494,188 @@ out_free:
+-	                                                           @"has_text", nil]);
++	                                                           @"has_text",
++	                                                           [NSNumber numberWithBool:hasImage],
++	                                                           @"has_image", nil]);
+ }
+ 
+ - (void)sendMonitorLayoutWithSize:(CGSize)size
+@@ -420,10 +503,189 @@ out_free:
  #pragma mark -
  #pragma mark Server events (main thread)
  
@@ -2634,11 +3269,14 @@ index 44048ef..d07806f 100644
 +             origin:(CGPoint)origin
 +              rects:(const RECTANGLE_16 *)rects
 +              count:(UINT32)count
-+{
+ {
+-	if ([[self delegate] respondsToSelector:@selector(session:needsRedrawInRect:)])
+-		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
 +	const OSType format = CVPixelBufferGetPixelFormatType(picture);
 +	if (!self.viewDrawsPictures || !CVPixelBufferGetIOSurface(picture) ||
 +	    (format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange &&
-+	     format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange))
++	     format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
++	     !RDPSessionPictureIs10Bit(picture)))
 +		return NO;
 +
 +	BOOL shown = YES;
@@ -2760,15 +3398,22 @@ index 44048ef..d07806f 100644
 +}
 +
 +- (void)sessionWillDisconnect
- {
--	if ([[self delegate] respondsToSelector:@selector(session:needsRedrawInRect:)])
--		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
++{
 +	if ([[self delegate] respondsToSelector:@selector(sessionWillDisconnect:)])
 +		[[self delegate] sessionWillDisconnect:self];
  }
  
  - (void)setRemoteCursor:(RDPCursor *)cursor
-@@ -459,6 +711,41 @@ out_free:
+@@ -456,9 +718,50 @@ out_free:
+ 		[[self delegate] session:self didChangeRemoteClipboardText:text];
+ }
+ 
++- (void)setRemoteClipboardImage:(NSData *)image
++{
++	if ([[self delegate] respondsToSelector:@selector(session:didChangeRemoteClipboardImage:)])
++		[[self delegate] session:self didChangeRemoteClipboardImage:image];
++}
++
  #pragma mark -
  #pragma mark interface functions
  
@@ -2810,7 +3455,7 @@ index 44048ef..d07806f 100644
  - (UIImage *)getScreenshotWithSize:(CGSize)size
  {
  	NSAssert([self mfi]->bitmap_context != nil,
-@@ -469,6 +756,7 @@ out_free:
+@@ -469,6 +772,7 @@ out_free:
  	CGContextScaleCTM(UIGraphicsGetCurrentContext(), 1.0, -1.0);
  	CGContextDrawImage(UIGraphicsGetCurrentContext(), CGRectMake(0, 0, size.width, size.height),
  	                   cgImage);
@@ -2818,7 +3463,7 @@ index 44048ef..d07806f 100644
  	UIImage *viewImage = UIGraphicsGetImageFromCurrentImageContext();
  	UIGraphicsEndImageContext();
  	CGImageRelease(cgImage);
-@@ -485,6 +773,192 @@ out_free:
+@@ -485,6 +789,194 @@ out_free:
  	return _name;
  }
  
@@ -2890,7 +3535,9 @@ index 44048ef..d07806f 100644
 +	if (pictureCodec == RDPGFX_CODECID_AV1)
 +	{
 +		primaryCodecId = RDPGFX_CODECID_AV1;
-+		primaryCodecLabel = "AV1";
++		[_pictureLock lock];
++		primaryCodecLabel = _picture && RDPSessionPictureIs10Bit(_picture) ? "AV1 10-bit" : "AV1";
++		[_pictureLock unlock];
 +		primaryStatPrefix = "RDPGFX_CODECID_AV1";
 +	}
 +	else if (pictureCodec == RDPGFX_CODECID_HEVC420)
@@ -3011,7 +3658,7 @@ index 44048ef..d07806f 100644
  @end
  
  #pragma mark -
-@@ -588,6 +1062,7 @@ out_free:
+@@ -588,6 +1080,7 @@ out_free:
  
  - (void)sessionBitmapContextWillChange
  {
@@ -3019,11 +3666,79 @@ index 44048ef..d07806f 100644
  	if ([[self delegate] respondsToSelector:@selector(sessionBitmapContextWillChange:)])
  		[[self delegate] sessionBitmapContextWillChange:self];
  }
+@@ -616,4 +1109,10 @@ out_free:
+ 		[[self delegate] session:self requestsClipboardTextWithParams:params];
+ }
+ 
++- (void)sessionRequestsClipboardImageWithParams:(NSMutableDictionary *)params
++{
++	if ([[self delegate] respondsToSelector:@selector(session:requestsClipboardImageWithParams:)])
++		[[self delegate] session:self requestsClipboardImageWithParams:params];
++}
++
+ @end
+diff --git a/client/iOS/Resources/RDPSessionView.xib b/client/iOS/Resources/RDPSessionView.xib
+index ce538a3..7074b11 100644
+--- a/client/iOS/Resources/RDPSessionView.xib
++++ b/client/iOS/Resources/RDPSessionView.xib
+@@ -10,7 +10,6 @@
+             <connections>
+                 <outlet property="_dummy_textfield" destination="12" id="22"/>
+                 <outlet property="_session_scrollview" destination="11" id="23"/>
+-                <outlet property="_session_toolbar" destination="3" id="27"/>
+                 <outlet property="_session_view" destination="13" id="26"/>
+                 <outlet property="view" destination="1" id="21"/>
+             </connections>
+@@ -46,31 +45,12 @@
+                         <outlet property="delegate" destination="-1" id="28"/>
+                     </connections>
+                 </scrollView>
+-                <toolbar opaque="NO" clearsContextBeforeDrawing="NO" contentMode="scaleToFill" barStyle="blackTranslucent" id="3">
+-                    <rect key="frame" x="0.0" y="-66" width="320" height="44"/>
+-                    <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+-                    <items>
+-                        <barButtonItem image="keyboard" catalog="system" style="plain" id="4">
+-                            <connections>
+-                                <action selector="toggleKeyboard:" destination="-1" id="33"/>
+-                            </connections>
+-                        </barButtonItem>
+-                        <barButtonItem style="plain" systemItem="flexibleSpace" id="9"/>
+-                        <barButtonItem image="nosign" catalog="system" style="plain" id="10">
+-                            <connections>
+-                                <action selector="disconnectSession:" destination="-1" id="31"/>
+-                            </connections>
+-                        </barButtonItem>
+-                    </items>
+-                </toolbar>
+             </subviews>
+             <color key="backgroundColor" red="0.0" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+             <freeformSimulatedSizeMetrics key="simulatedDestinationMetrics"/>
+         </view>
+     </objects>
+     <resources>
+-        <image name="keyboard" catalog="system" width="128" height="128"/>
+-        <image name="nosign" catalog="system" width="128" height="128"/>
+         <systemColor name="labelColor">
+             <color red="0.0" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+         </systemColor>
 diff --git a/client/iOS/Resources/en.lproj/Localizable.strings b/client/iOS/Resources/en.lproj/Localizable.strings
-index 1ef6d90..aafc341 100644
+index 1ef6d90..baa2610 100644
 --- a/client/iOS/Resources/en.lproj/Localizable.strings
 +++ b/client/iOS/Resources/en.lproj/Localizable.strings
-@@ -132,6 +132,9 @@
+@@ -82,6 +82,12 @@
+ /* Desktop composition performance setting */
+ "Desktop Composition" = "Desktop Composition";
+ 
++/* Session menu item */
++"Disconnect" = "Disconnect";
++
++/* Session menu item, tapped once */
++"Disconnect?" = "Disconnect?";
++
+ /* 'Domain': Bookmark domain
+    Credentials Input Domain hint */
+ "Domain" = "Domain";
+@@ -132,9 +138,15 @@
  /* Invert Scrolling UI setting */
  "Invert Scrolling" = "Invert Scrolling";
  
@@ -3033,7 +3748,13 @@ index 1ef6d90..aafc341 100644
  /* Verify certificate view issuer label */
  "Issuer:" = "Issuer:";
  
-@@ -148,6 +151,9 @@
++/* Session menu item */
++"Keyboard" = "Keyboard";
++
+ /* 'Label': Bookmark label */
+ "Label" = "Label";
+ 
+@@ -148,6 +160,9 @@
  /* Menu Animations performance setting */
  "Menu Animation" = "Menu Animation";
  
@@ -3043,16 +3764,491 @@ index 1ef6d90..aafc341 100644
  /* 'My Computers': section manual bookmarks header */
  "My Computers" = "My Computers";
  
-@@ -224,6 +230,9 @@
+@@ -166,6 +181,9 @@
+ /* TSXConnect Online */
+ "Online" = "Online";
+ 
++/* Session menu state */
++"Open" = "Open";
++
+ /* Open link in browser (with link as parameter) */
+ "Open [%@] in Browser?" = "Open [%@] in Browser?";
+ 
+@@ -219,11 +237,20 @@
+ /* Server Certificate Handling section title */
+ "Server Certificate Handling" = "Server Certificate Handling";
+ 
++/* Session menu button */
++"Session Menu" = "Session Menu";
++
+ /* 'Session Settings': session settings header
+    App Settings title
     Tabbar item settings */
  "Settings" = "Settings";
  
 +/* 'Smooth Scrolling': Bookmark trackpad scrolling settings */
 +"Smooth Scrolling" = "Smooth Scrolling";
 +
++/* Session menu item */
++"Statistics" = "Statistics";
++
  /* Swap Mouse Button UI setting */
  "Swap Mouse Buttons" = "Swap Mouse Buttons";
  
+diff --git a/client/iOS/Views/RDPSessionMenuView.h b/client/iOS/Views/RDPSessionMenuView.h
+new file mode 100644
+index 0000000..c98306d
+--- /dev/null
++++ b/client/iOS/Views/RDPSessionMenuView.h
+@@ -0,0 +1,49 @@
++/*
++ Button of the session that opens a small menu and stays where it is dragged to
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#import <UIKit/UIKit.h>
++
++#import "EdgePlacement.h"
++
++// Sends toggleKeyboard:, toggleStatsHud: and disconnectSession: to its target.
++@interface RDPSessionMenuView : UIView
++{
++	id _target;
++	UIView *_passthrough_view;
++
++	UIButton *_handle;
++	UIButton *_keyboard_button;
++	UIButton *_stats_button;
++	UIButton *_disconnect_button;
++
++	CGRect _area;
++	CGFloat _visible_bottom;
++	EdgePlacement _placement;
++
++	BOOL _shown;
++	BOOL _open;
++	BOOL _dragging;
++	CGPoint _drag_center;
++	CGPoint _drag_offset;
++
++	// when the disconnect button was tapped for the first time, 0 if it was not
++	NSTimeInterval _disconnect_time;
++}
++
++// receives the pointer input at the place of the menu, which is only for fingers
++@property(nonatomic, assign) UIView *passthroughView;
++
++// target is not retained
++- (id)initWithTarget:(id)target;
++
++// The menu may be dragged anywhere to the edges of area, but moves up to stay above visibleBottom.
++- (void)setArea:(CGRect)area visibleBottom:(CGFloat)visibleBottom;
++
++- (void)setShown:(BOOL)shown;
++
++@end
+diff --git a/client/iOS/Views/RDPSessionMenuView.m b/client/iOS/Views/RDPSessionMenuView.m
+new file mode 100644
+index 0000000..3405208
+--- /dev/null
++++ b/client/iOS/Views/RDPSessionMenuView.m
+@@ -0,0 +1,325 @@
++/*
++ Button of the session that opens a small menu and stays where it is dragged to
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#import "RDPSessionMenuView.h"
++
++#define BUTTON_SIZE 44.0
++#define CONFIRM_WIDTH 136.0
++#define EDGE_MARGIN 8.0
++#define ANIMATION_DURATION 0.25
++// the menu closes on its own after this time
++#define OPEN_DURATION 5.0
++// a second tap that comes earlier is the rest of an accidental double tap
++#define CONFIRM_DELAY 0.4
++
++static NSString *const EdgeKey = @"ui.session_menu_edge";
++static NSString *const PlaceKey = @"ui.session_menu_place";
++
++@implementation RDPSessionMenuView
++
++@synthesize passthroughView = _passthrough_view;
++
++- (id)initWithTarget:(id)target
++{
++	self = [super initWithFrame:CGRectMake(0.0, 0.0, BUTTON_SIZE, BUTTON_SIZE)];
++	if (!self)
++		return nil;
++
++	_target = target;
++	_handle = [self addButtonWithImage:@"ellipsis"
++	                             label:NSLocalizedString(@"Session Menu", @"Session menu button")
++	                            action:@selector(toggleOpen:)];
++	_keyboard_button = [self addButtonWithImage:@"keyboard"
++	                                      label:NSLocalizedString(@"Keyboard", @"Session menu item")
++	                                     action:@selector(chooseKeyboard:)];
++	_stats_button = [self addButtonWithImage:@"speedometer"
++	                                   label:NSLocalizedString(@"Statistics", @"Session menu item")
++	                                  action:@selector(chooseStats:)];
++	_disconnect_button =
++	    [self addButtonWithImage:@"nosign"
++	                       label:NSLocalizedString(@"Disconnect", @"Session menu item")
++	                      action:@selector(chooseDisconnect:)];
++
++	[[self layer] setCornerRadius:BUTTON_SIZE / 2.0];
++	[self setClipsToBounds:YES];
++	[self setAlpha:0.0];
++
++	UIPanGestureRecognizer *pan =
++	    [[[UIPanGestureRecognizer alloc] initWithTarget:self
++	                                             action:@selector(handlePan:)] autorelease];
++	[pan setMaximumNumberOfTouches:1];
++	[self addGestureRecognizer:pan];
++
++	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
++	_placement = (EdgePlacement){ EdgeRight, 0.3 };
++	if ([defaults objectForKey:PlaceKey])
++	{
++		const NSInteger edge = [defaults integerForKey:EdgeKey];
++		_placement.edge = (edge >= EdgeLeft && edge <= EdgeBottom) ? (Edge)edge : EdgeRight;
++		_placement.along = [defaults doubleForKey:PlaceKey];
++	}
++
++	[self updateButtons];
++	return self;
++}
++
++- (UIButton *)addButtonWithImage:(NSString *)image label:(NSString *)label action:(SEL)action
++{
++	UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
++	UIImageSymbolConfiguration *configuration =
++	    [UIImageSymbolConfiguration configurationWithPointSize:18.0
++	                                                    weight:UIImageSymbolWeightMedium];
++	[button setImage:[UIImage systemImageNamed:image withConfiguration:configuration]
++	        forState:UIControlStateNormal];
++	[button setTintColor:[UIColor whiteColor]];
++	[button setAccessibilityLabel:label];
++	[button setExclusiveTouch:YES];
++	[button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
++	[self addSubview:button];
++	return button;
++}
++
++#pragma mark -
++#pragma mark Layout
++
++// what the center of the handle may be moved to
++- (EdgeArea)centerArea
++{
++	const CGRect area = CGRectInset(_area, EDGE_MARGIN + BUTTON_SIZE / 2.0,
++	                                EDGE_MARGIN + BUTTON_SIZE / 2.0);
++	if (CGRectIsNull(area))
++	{
++		const EdgeArea center = { CGRectGetMidX(_area), CGRectGetMidY(_area), CGRectGetMidX(_area),
++			                      CGRectGetMidY(_area) };
++		return center;
++	}
++	return (EdgeArea){ CGRectGetMinX(area), CGRectGetMinY(area), CGRectGetMaxX(area),
++		               CGRectGetMaxY(area) };
++}
++
++- (CGPoint)handleCenter
++{
++	const EdgeArea area = [self centerArea];
++	double x = _drag_center.x;
++	double y = _drag_center.y;
++	if (!_dragging)
++		edge_placement_get_point(_placement, area, &x, &y);
++
++	const CGFloat lowest = _visible_bottom - EDGE_MARGIN - BUTTON_SIZE / 2.0;
++	return CGPointMake(x, MAX(MIN(y, lowest), area.top));
++}
++
++- (BOOL)opensToTheRight
++{
++	return [self handleCenter].x < CGRectGetMidX(_area);
++}
++
++- (CGFloat)disconnectWidth
++{
++	return _disconnect_time > 0.0 ? CONFIRM_WIDTH : BUTTON_SIZE;
++}
++
++- (void)updateFrame
++{
++	const CGPoint center = [self handleCenter];
++	const CGFloat width = _open ? 3.0 * BUTTON_SIZE + [self disconnectWidth] : BUTTON_SIZE;
++	const CGFloat x = [self opensToTheRight] ? center.x - BUTTON_SIZE / 2.0
++	                                         : center.x + BUTTON_SIZE / 2.0 - width;
++	[self setFrame:CGRectMake(x, center.y - BUTTON_SIZE / 2.0, width, BUTTON_SIZE)];
++	[self setBackgroundColor:[UIColor colorWithWhite:0.08 alpha:_open ? 0.85 : 0.55]];
++	[self setNeedsLayout];
++	[self layoutIfNeeded];
++}
++
++- (void)updateFrameAnimated
++{
++	[UIView animateWithDuration:ANIMATION_DURATION
++	                      delay:0.0
++	                    options:UIViewAnimationOptionCurveEaseOut |
++	                            UIViewAnimationOptionBeginFromCurrentState |
++	                            UIViewAnimationOptionAllowUserInteraction
++	                 animations:^{
++		                 [self updateFrame];
++	                 }
++	                 completion:nil];
++}
++
++- (void)layoutSubviews
++{
++	[super layoutSubviews];
++
++	// the handle keeps its place on the screen, the others follow it into the screen
++	UIButton *const buttons[] = { _handle, _keyboard_button, _stats_button, _disconnect_button };
++	const BOOL right = [self opensToTheRight];
++	CGFloat offset = 0.0;
++	for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
++	{
++		const CGFloat width =
++		    buttons[i] == _disconnect_button ? [self disconnectWidth] : BUTTON_SIZE;
++		const CGFloat x = right ? offset : [self bounds].size.width - offset - width;
++		[buttons[i] setFrame:CGRectMake(x, 0.0, width, BUTTON_SIZE)];
++		offset += width;
++	}
++}
++
++- (void)updateButtons
++{
++	const BOOL confirm = _disconnect_time > 0.0;
++	[_keyboard_button setHidden:!_open];
++	[_stats_button setHidden:!_open];
++	[_disconnect_button setHidden:!_open];
++	[_disconnect_button
++	    setTitle:confirm ? NSLocalizedString(@"Disconnect?", @"Session menu item, tapped once")
++	             : nil
++	    forState:UIControlStateNormal];
++	[_disconnect_button setBackgroundColor:confirm ? [UIColor systemRedColor] : nil];
++	[_handle setAccessibilityValue:_open ? NSLocalizedString(@"Open", @"Session menu state") : nil];
++}
++
++- (void)setArea:(CGRect)area visibleBottom:(CGFloat)visibleBottom
++{
++	if (CGRectEqualToRect(area, _area) && visibleBottom == _visible_bottom)
++		return;
++	_area = area;
++	_visible_bottom = visibleBottom;
++	[self updateFrame];
++}
++
++#pragma mark -
++#pragma mark State
++
++- (void)setShown:(BOOL)shown
++{
++	if (_shown == shown)
++		return;
++	_shown = shown;
++	if (!shown)
++		[self setOpen:NO];
++	[UIView animateWithDuration:ANIMATION_DURATION
++	                 animations:^{
++		                 [self setAlpha:shown ? 1.0 : 0.0];
++	                 }];
++}
++
++- (void)closeLater
++{
++	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(close) object:nil];
++	if (_open)
++		[self performSelector:@selector(close) withObject:nil afterDelay:OPEN_DURATION];
++}
++
++- (void)close
++{
++	[self setOpen:NO];
++}
++
++- (void)setOpen:(BOOL)open
++{
++	_open = open;
++	_disconnect_time = 0.0;
++	[self updateButtons];
++	[self updateFrameAnimated];
++	[self closeLater];
++}
++
++- (void)toggleOpen:(id)sender
++{
++	(void)sender;
++	[self setOpen:!_open];
++}
++
++- (void)send:(SEL)action
++{
++	[self setOpen:NO];
++	[[UIApplication sharedApplication] sendAction:action to:_target from:self forEvent:nil];
++}
++
++- (void)chooseKeyboard:(id)sender
++{
++	(void)sender;
++	[self send:@selector(toggleKeyboard:)];
++}
++
++- (void)chooseStats:(id)sender
++{
++	(void)sender;
++	[self send:@selector(toggleStatsHud:)];
++}
++
++// It is next to the other buttons, so one tap is not enough.
++- (void)chooseDisconnect:(id)sender
++{
++	(void)sender;
++	const NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
++	if (_disconnect_time <= 0.0)
++	{
++		_disconnect_time = now;
++		[self updateButtons];
++		[self updateFrameAnimated];
++		[self closeLater];
++	}
++	else if (now - _disconnect_time >= CONFIRM_DELAY)
++		[self send:@selector(disconnectSession:)];
++}
++
++- (void)handlePan:(UIPanGestureRecognizer *)pan
++{
++	const CGPoint finger = [pan locationInView:[self superview]];
++	switch ([pan state])
++	{
++		case UIGestureRecognizerStateBegan:
++		{
++			const CGPoint center = [self handleCenter];
++			_drag_offset = CGPointMake(center.x - finger.x, center.y - finger.y);
++			_drag_center = center;
++			_dragging = YES;
++			[self setOpen:NO];
++			break;
++		}
++		case UIGestureRecognizerStateChanged:
++		{
++			const EdgeArea area = [self centerArea];
++			_drag_center =
++			    CGPointMake(MAX(MIN(finger.x + _drag_offset.x, area.right), area.left),
++			                MAX(MIN(finger.y + _drag_offset.y, area.bottom), area.top));
++			[self updateFrame];
++			break;
++		}
++		case UIGestureRecognizerStateEnded:
++		case UIGestureRecognizerStateCancelled:
++		case UIGestureRecognizerStateFailed:
++		{
++			if (!_dragging)
++				break;
++			_placement = edge_placement_for_point(_drag_center.x, _drag_center.y, [self centerArea]);
++			_dragging = NO;
++			NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
++			[defaults setInteger:_placement.edge forKey:EdgeKey];
++			[defaults setDouble:_placement.along forKey:PlaceKey];
++			[self updateFrameAnimated];
++			break;
++		}
++		default:
++			break;
++	}
++}
++
++- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
++{
++	UIView *view = [super hitTest:point withEvent:event];
++
++	// allTouches is not yet populated when hit-testing a press, so rely on signals that are valid
++	// at that point: hover events and a pressed pointer button. Fingers report no button.
++	if (view != nil && _passthrough_view != nil && event != nil &&
++	    ([event type] == UIEventTypeHover || [event buttonMask] != 0))
++		return [_passthrough_view hitTest:[self convertPoint:point toView:_passthrough_view]
++		                        withEvent:event];
++	return view;
++}
++
++@end
+diff --git a/client/iOS/Views/RDPSessionToolbar.h b/client/iOS/Views/RDPSessionToolbar.h
+deleted file mode 100644
+index 3594411..0000000
+--- a/client/iOS/Views/RDPSessionToolbar.h
++++ /dev/null
+@@ -1,21 +0,0 @@
+-//
+-//  RDPSessionToolbar.h
+-//  iFreeRDP
+-//
+-//  Created by byungho on 6/21/26.
+-//
+-
+-#ifndef RDPSessionToolbar_h
+-#define RDPSessionToolbar_h
+-
+-#import <UIKit/UIKit.h>
+-
+-// Session toolbar that only reacts to direct touches. Mouse/trackpad pointer input is
+-// redirected to passthroughView (the remote session) instead of hitting the toolbar.
+-@interface RDPSessionToolbar : UIToolbar
+-
+-@property(nonatomic, assign) UIView *passthroughView;
+-
+-@end
+-
+-#endif /* RDPSessionToolbar_h */
+diff --git a/client/iOS/Views/RDPSessionToolbar.m b/client/iOS/Views/RDPSessionToolbar.m
+deleted file mode 100644
+index e87d93d..0000000
+--- a/client/iOS/Views/RDPSessionToolbar.m
++++ /dev/null
+@@ -1,35 +0,0 @@
+-//
+-//  RDPSessionToolbar.m
+-//  iFreeRDP
+-//
+-//  Created by byungho on 6/21/26.
+-//
+-
+-#import "RDPSessionToolbar.h"
+-
+-@implementation RDPSessionToolbar
+-
+-@synthesize passthroughView = _passthroughView;
+-
+-- (BOOL)isPointerEvent:(UIEvent *)event
+-{
+-	// allTouches is not yet populated when hit-testing a press, so rely on signals
+-	// that are valid at that point: hover events and a pressed pointer button. Finger
+-	// touches report an empty button mask.
+-	return ([event type] == UIEventTypeHover) || ([event buttonMask] != 0);
+-}
+-
+-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
+-{
+-	// only direct screen touches operate the toolbar; pointer input (hover and
+-	// mouse/trackpad clicks) is redirected to the remote session underneath
+-	if (event != nil && _passthroughView != nil && [self isPointerEvent:event])
+-	{
+-		CGPoint converted = [self convertPoint:point toView:_passthroughView];
+-		return [_passthroughView hitTest:converted withEvent:event];
+-	}
+-
+-	return [super hitTest:point withEvent:event];
+-}
+-
+-@end
 diff --git a/client/iOS/Views/RDPSessionView.h b/client/iOS/Views/RDPSessionView.h
 index 722bccc..b3cb524 100644
 --- a/client/iOS/Views/RDPSessionView.h
@@ -3093,7 +4289,7 @@ index 722bccc..b3cb524 100644
  
  @end
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 71f36d9..d005cbc 100644
+index 71f36d9..6837fb0 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
 @@ -9,15 +9,19 @@
@@ -3307,7 +4503,7 @@ index 71f36d9..d005cbc 100644
  }
  
  - (void)configureMetal
-@@ -191,6 +249,90 @@
+@@ -191,6 +249,92 @@
  	     "  constexpr sampler textureSampler(address::clamp_to_edge, filter::linear);\n"
  	     "  float4 color = desktop.sample(textureSampler, in.texCoord);\n"
  	     "  return float4(color.rgb, 1.0);\n"
@@ -3336,7 +4532,8 @@ index 71f36d9..d005cbc 100644
 +	     // and the desktop's size. The conversion is FreeRDP's: BT.709, full range, one chroma
 +	     // sample for 2x2 pixels. The other pixels get their color from their brightness, by a line
 +	     // through the 3x3 closest samples, as far as the samples are on one. This keeps the edges
-+	     // of colored text where they are.
++	     // of colored text where they are. samples is what brings the samples to 0 to 1, and which
++	     // of them is no color: they have 8 bits, or 10 at the upper end of 16.
 +	     "struct PictureOut { float4 position [[position]]; };\n"
 +	     "vertex PictureOut pictureVertex(uint vertexID [[vertex_id]], "
 +	     "uint instanceID [[instance_id]], constant ushort4 *rects [[buffer(0)]], "
@@ -3348,32 +4545,33 @@ index 71f36d9..d005cbc 100644
 +	     "  PictureOut out; out.position = float4(unit.x, -unit.y, 0.0, 1.0); return out;\n"
 +	     "}\n"
 +	     "fragment float4 pictureFragment(PictureOut in [[stage_in]], "
-+	     "constant float4 &target [[buffer(1)]], "
++	     "constant float4 &target [[buffer(1)]], constant float2 &samples [[buffer(2)]], "
 +	     "texture2d<float> luma [[texture(0)]], "
 +	     "texture2d<float, access::read> chroma [[texture(1)]]) {\n"
 +	     "  constexpr sampler average(coord::pixel, address::clamp_to_edge, filter::linear);\n"
 +	     "  int2 size = min(int2(luma.get_width(), luma.get_height()), int2(target.zw - target.xy));\n"
 +	     "  int2 pixel = clamp(int2(in.position.xy - target.xy), int2(0), size - 1);\n"
 +	     "  int2 lastSample = (size + 1) / 2 - 1;\n"
-+	     "  float y = luma.read(uint2(pixel)).r;\n"
-+	     "  float2 uv = chroma.read(uint2(pixel / 2)).rg;\n"
++	     "  float y = luma.read(uint2(pixel)).r * samples.x;\n"
++	     "  float2 uv = chroma.read(uint2(pixel / 2)).rg * samples.x;\n"
 +	     "  float2 colors[9];\n"
 +	     "  float2 low = uv;\n"
 +	     "  float2 high = uv;\n"
 +	     "  for (int i = 0; i < 9; i++) {\n"
 +	     "    int2 place = clamp(pixel / 2 + int2(i % 3, i / 3) - 1, int2(0), lastSample);\n"
-+	     "    colors[i] = chroma.read(uint2(place)).rg;\n"
++	     "    colors[i] = chroma.read(uint2(place)).rg * samples.x;\n"
 +	     "    low = min(low, colors[i]);\n"
 +	     "    high = max(high, colors[i]);\n"
 +	     "  }\n"
 +	     "  if (any(high - low > 1.5 / 255.0)) {\n"
-+	     "    float middle = luma.sample(average, float2(pixel / 2) * 2.0 + 1.0).r;\n"
++	     "    float middle = luma.sample(average, float2(pixel / 2) * 2.0 + 1.0).r * samples.x;\n"
 +	     "    float mean = 0.0, square = 0.0;\n"
 +	     "    float2 meanUV = float2(0.0), squareUV = float2(0.0), product = float2(0.0);\n"
 +	     "    for (int i = 0; i < 9; i++) {\n"
 +	     "      int2 place = clamp(pixel / 2 + int2(i % 3, i / 3) - 1, int2(0), lastSample);\n"
 +	     "      float weight = (i % 3 == 1 ? 0.5 : 0.25) * (i / 3 == 1 ? 0.5 : 0.25);\n"
-+	     "      float light = luma.sample(average, float2(place) * 2.0 + 1.0).r - middle;\n"
++	     "      float light = luma.sample(average, float2(place) * 2.0 + 1.0).r * samples.x "
++	     "- middle;\n"
 +	     "      float2 color = colors[i] - uv;\n"
 +	     "      mean += weight * light;\n"
 +	     "      square += weight * light * light;\n"
@@ -3391,14 +4589,14 @@ index 71f36d9..d005cbc 100644
 +	     "    float2 margin = 0.5 * (high - low);\n"
 +	     "    uv = clamp(uv + slope * (y - middle), low - margin, high + margin);\n"
 +	     "  }\n"
-+	     "  uv -= 128.0 / 255.0;\n"
++	     "  uv -= samples.y;\n"
 +	     "  float3 rgb = float3(y + 1.5748 * uv.y, y - 0.1873 * uv.x - 0.4681 * uv.y, "
 +	     "y + 1.8556 * uv.x);\n"
 +	     "  return float4(saturate(rgb), 1.0);\n"
  	     "}\n";
  
  	NSError *error = nil;
-@@ -211,6 +353,13 @@
+@@ -211,6 +355,13 @@
  	[descriptor setFragmentFunction:fragmentFunction];
  	[[descriptor colorAttachments][0] setPixelFormat:MTLPixelFormatBGRA8Unorm];
  	_pipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -3412,7 +4610,7 @@ index 71f36d9..d005cbc 100644
  	[vertexFunction release];
  	[fragmentFunction release];
  	[library release];
-@@ -221,16 +370,78 @@
+@@ -221,16 +372,78 @@
  		return;
  	}
  
@@ -3492,7 +4690,7 @@ index 71f36d9..d005cbc 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  
-@@ -248,16 +459,20 @@
+@@ -248,16 +461,20 @@
  	                                                       width:width
  	                                                      height:height
  	                                                   mipmapped:NO];
@@ -3514,7 +4712,7 @@ index 71f36d9..d005cbc 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  }
-@@ -272,15 +487,54 @@
+@@ -272,15 +489,54 @@
  	if (CGRectIsNull(rect) || CGRectIsEmpty(rect))
  		return;
  
@@ -3571,7 +4769,7 @@ index 71f36d9..d005cbc 100644
  }
  
  - (void)didMoveToWindow
-@@ -289,27 +543,94 @@
+@@ -289,27 +545,99 @@
  	[self scheduleRender];
  }
  
@@ -3586,7 +4784,11 @@ index 71f36d9..d005cbc 100644
 -	CGSize drawableSize = CGSizeMake(MAX(1.0, size.width), MAX(1.0, size.height));
 -	if (CGSizeEqualToSize(drawableSize, _drawableSize))
 -		return;
-+	const MTLPixelFormat formats[2] = { MTLPixelFormatR8Unorm, MTLPixelFormatRG8Unorm };
++	const BOOL tenBit = RDPSessionPictureIs10Bit(picture->buffer);
++	const MTLPixelFormat formats[2] = { tenBit ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm,
++		                                tenBit ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm };
++	const float samples[2] = { tenBit ? 65535.0f / (1023.0f * 64.0f) : 1.0f,
++		                       tenBit ? 512.0f / 1023.0f : 128.0f / 255.0f };
 +	CVMetalTextureRef planes[2] = { NULL, NULL };
 +	id<MTLTexture> textures[2] = { nil, nil };
 +	for (size_t i = 0; i < 2; i++)
@@ -3638,6 +4840,7 @@ index 71f36d9..d005cbc 100644
 +		[encoder setVertexBytes:picture->rects length:length atIndex:0];
 +	[encoder setVertexBytes:target length:sizeof(target) atIndex:1];
 +	[encoder setFragmentBytes:target length:sizeof(target) atIndex:1];
++	[encoder setFragmentBytes:samples length:sizeof(samples) atIndex:2];
 +	[encoder setFragmentTexture:textures[0] atIndex:0];
 +	[encoder setFragmentTexture:textures[1] atIndex:1];
 +	[encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip
@@ -3679,7 +4882,7 @@ index 71f36d9..d005cbc 100644
  	{
  		[_displayLink setPaused:YES];
  		return;
-@@ -323,29 +644,52 @@
+@@ -323,29 +651,52 @@
  		return;
  	}
  
@@ -3752,7 +4955,7 @@ index 71f36d9..d005cbc 100644
  
  	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
  	[[pass colorAttachments][0] setTexture:[drawable texture]];
-@@ -353,17 +697,66 @@
+@@ -353,17 +704,66 @@
  	[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
  	[[pass colorAttachments][0] setClearColor:MTLClearColorMake(0.0, 0.0, 0.0, 1.0)];
  
@@ -3825,7 +5028,7 @@ index 71f36d9..d005cbc 100644
  }
  
  static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
-@@ -497,9 +890,14 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+@@ -497,9 +897,14 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
  	[_displayLinkTarget release];
  	[_desktopTexture release];
  	[_pipelineState release];
@@ -4061,6 +5264,21 @@ index 582576a..7323574 100644
  	<key>NSCameraUsageDescription</key>
  	<string>FreeRDP uses your camera when you enable camera redirection to a remote desktop.</string>
  	<key>NSMicrophoneUsageDescription</key>
+diff --git a/include/freerdp/channels/rdpgfx.h b/include/freerdp/channels/rdpgfx.h
+index 28249ad..d1792d1 100644
+--- a/include/freerdp/channels/rdpgfx.h
++++ b/include/freerdp/channels/rdpgfx.h
+@@ -167,7 +167,9 @@ typedef enum WINPR_C23_ENUM_TYPE(uint32_t)
+ 	/* Custom extension: only valid in the RDPGFX_CAPVERSION_FRDP_1 (AV1) and
+ 	 * RDPGFX_CAPVERSION_FRDP_2 (AV2) capability sets, the same flags for both */
+ 	RDPGFX_CAPS_FLAG_AV1_I444_SUPPORTED = 0x10000000U,
+-	RDPGFX_CAPS_FLAG_AV1_I444_DISABLED = 0x20000000U
++	RDPGFX_CAPS_FLAG_AV1_I444_DISABLED = 0x20000000U,
++	/** Advertised: 4:2:0 may also come with 10 bit samples (AV1 main profile) */
++	RDPGFX_CAPS_FLAG_AV1_10BIT_SUPPORTED = 0x40000000U
+ #endif
+ } RDPGFX_CAPS_FLAG;
+ 
 diff --git a/include/freerdp/client/rdpgfx.h b/include/freerdp/client/rdpgfx.h
 index 6d97ef9..71ec2cf 100644
 --- a/include/freerdp/client/rdpgfx.h
@@ -4434,7 +5652,7 @@ index a0120d3..8e87751 100644
 +}
  #endif
 diff --git a/libfreerdp/codec/av1_videotoolbox.c b/libfreerdp/codec/av1_videotoolbox.c
-index 2604e32..22d2108 100644
+index 2604e32..7d46b7f 100644
 --- a/libfreerdp/codec/av1_videotoolbox.c
 +++ b/libfreerdp/codec/av1_videotoolbox.c
 @@ -40,19 +40,6 @@
@@ -4482,17 +5700,19 @@ index 2604e32..22d2108 100644
 -	/* a new stream: the old session is done */
 -	av1_vt_close(vt);
 -
- 	/* What av1.c converts: 8 bit 4:2:0 and 4:4:4 */
+-	/* What av1.c converts: 8 bit 4:2:0 and 4:4:4 */
++	/* 8 bit 4:2:0 and 4:4:4, and 10 bit 4:2:0 */
  	const BOOL i420 = (s.subsamplingX == 1) && (s.subsamplingY == 1);
  	const BOOL i444 = (s.subsamplingX == 0) && (s.subsamplingY == 0);
- 	if (s.highBitdepth || s.mono || (!i420 && !i444))
+-	if (s.highBitdepth || s.mono || (!i420 && !i444))
++	if ((s.highBitdepth && (!i420 || s.twelveBit)) || s.mono || (!i420 && !i444))
  	{
 -		WLog_Print(vt->log, WLOG_DEBUG,
 +		WLog_Print(log, WLOG_DEBUG,
  		           "AV1 profile %" PRIu32 " high bit depth %" PRIu32 " mono %" PRIu32
  		           " subsampling %" PRIu32 "x%" PRIu32 ": not for VideoToolbox",
  		           s.profile, s.highBitdepth, s.mono, s.subsamplingX, s.subsamplingY);
-@@ -349,20 +336,70 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
+@@ -349,20 +336,76 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
  	av1c[3] = 0;
  	memcpy(&av1c[4], obu, obuSize);
  
@@ -4525,6 +5745,7 @@ index 2604e32..22d2108 100644
 +			format->width = s.width;
 +			format->height = s.height;
 +			format->i444 = i444;
++			format->tenBit = s.highBitdepth != 0;
 +			format->fullRange = s.fullRange != 0;
 +			rc = TRUE;
 +		}
@@ -4556,6 +5777,11 @@ index 2604e32..22d2108 100644
 +	av1_vt_close(vt);
 +	if (rc != TRUE)
 +		return rc;
++	if (s.tenBit) /* av1.c converts 8 bit pictures only */
++	{
++		CFRelease(s.description);
++		return AV1_VT_UNSUPPORTED;
++	}
 +	vt->format = s.description;
 +	rc = AV1_VT_UNSUPPORTED;
  
@@ -4567,7 +5793,7 @@ index 2604e32..22d2108 100644
  		pixelFormat = s.fullRange ? kCVPixelFormatType_444YpCbCr8BiPlanarFullRange
  		                          : kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange;
  	else
-@@ -375,32 +412,23 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
+@@ -375,32 +418,23 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
  	CFDictionaryRef specification = av1_vt_dictionary(
  	    kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder, kCFBooleanTrue);
  
@@ -4604,7 +5830,7 @@ index 2604e32..22d2108 100644
  		goto out;
  	}
  	(void)VTSessionSetProperty(vt->session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
-@@ -413,11 +441,11 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
+@@ -413,11 +447,11 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
  	}
  	memcpy(vt->seq, obu, obuSize);
  	vt->seqSize = obuSize;
@@ -4618,7 +5844,7 @@ index 2604e32..22d2108 100644
  	           s.fullRange ? "full" : "video");
  	rc = TRUE;
  
-@@ -428,18 +456,12 @@ out:
+@@ -428,18 +462,12 @@ out:
  		CFRelease(attributes);
  	if (pfNumber)
  		CFRelease(pfNumber);
@@ -4639,7 +5865,7 @@ index 2604e32..22d2108 100644
  	*value = 0;
  	for (unsigned i = 0; i < 8; i++)
 diff --git a/libfreerdp/codec/av1_videotoolbox.h b/libfreerdp/codec/av1_videotoolbox.h
-index 75bb057..c2bdee4 100644
+index 75bb057..3aa61ed 100644
 --- a/libfreerdp/codec/av1_videotoolbox.h
 +++ b/libfreerdp/codec/av1_videotoolbox.h
 @@ -23,6 +23,21 @@
@@ -4664,7 +5890,7 @@ index 75bb057..c2bdee4 100644
  typedef struct S_AV1_VT AV1_VT;
  
  /** A decoded picture: 8 bit planar YUV, valid until the next call on the decoder. */
-@@ -41,6 +56,29 @@ typedef struct
+@@ -41,6 +56,30 @@ typedef struct
   * decoder is as it was and keeps the stream. */
  #define AV1_VT_INVALID (-101)
  
@@ -4677,6 +5903,7 @@ index 75bb057..c2bdee4 100644
 +	UINT32 width;
 +	UINT32 height;
 +	BOOL i444; /**< 4:4:4, else 4:2:0 */
++	BOOL tenBit; /**< 10 bit samples, else 8 bit */
 +	BOOL fullRange;
 +} AV1_VT_FORMAT;
 +
@@ -4695,13 +5922,74 @@ index 75bb057..c2bdee4 100644
  AV1_VT* av1_vt_new(wLog* log);
  void av1_vt_free(AV1_VT* vt);
 diff --git a/libfreerdp/codec/h264.c b/libfreerdp/codec/h264.c
-index 4aceecb..7de54be 100644
+index 4aceecb..c462226 100644
 --- a/libfreerdp/codec/h264.c
 +++ b/libfreerdp/codec/h264.c
-@@ -303,6 +303,48 @@ static BOOL yuv444_planes_decode(H264_CONTEXT* h264, DWORD DstFormat, BYTE* pDst
+@@ -131,6 +131,7 @@ void h264_set_decoded_i420(H264_CONTEXT* h264, BYTE* const plane[3], const UINT3
+ 	h264->YUVHeight = height;
+ 	h264->yuv444 = FALSE;
+ 	h264->nv12 = FALSE;
++	h264->p010 = FALSE;
+ }
+ 
+ void h264_set_decoded_nv12(H264_CONTEXT* h264, BYTE* pY, UINT32 yStride, BYTE* pUV, UINT32 uvStride,
+@@ -149,6 +150,7 @@ void h264_set_decoded_nv12(H264_CONTEXT* h264, BYTE* pY, UINT32 yStride, BYTE* p
+ 	h264->YUVHeight = height;
+ 	h264->yuv444 = FALSE;
+ 	h264->nv12 = TRUE;
++	h264->p010 = FALSE;
+ }
+ 
+ void h264_clear_decoded(H264_CONTEXT* h264)
+@@ -164,6 +166,7 @@ void h264_clear_decoded(H264_CONTEXT* h264)
+ 	h264->YUVWidth = 0;
+ 	h264->YUVHeight = 0;
+ 	h264->nv12 = FALSE;
++	h264->p010 = FALSE;
+ }
+ 
+ WINPR_ATTR_NODISCARD
+@@ -303,6 +306,88 @@ static BOOL yuv444_planes_decode(H264_CONTEXT* h264, DWORD DstFormat, BYTE* pDst
  	return TRUE;
  }
  
++/* The conversion to RGB takes 8 bit samples. This is for what is not drawn from the decoder's
++ * picture (h264_context_get_picture), which should be the exception. */
++WINPR_ATTR_NODISCARD
++static BOOL h264_convert_p010(H264_CONTEXT* h264, DWORD DstFormat, BYTE* pDstData, UINT32 nDstStep,
++                              const RECTANGLE_16* regionRects, UINT32 numRegionRects)
++{
++	WINPR_ASSERT(h264);
++
++	const UINT32 heights[2] = { h264->YUVHeight, (h264->YUVHeight + 1) / 2 };
++	const UINT32 stride = (h264->YUVWidth + 1) & ~1u;
++	BYTE* buffer = winpr_aligned_calloc(1ull * heights[0] + heights[1], stride, 32);
++	if (!buffer)
++		return FALSE;
++
++	const BYTE* planes[2] = { buffer, &buffer[1ull * stride * heights[0]] };
++	const UINT32 strides[2] = { stride, stride };
++	BYTE* dst = buffer;
++	for (size_t plane = 0; plane < 2; plane++)
++	{
++		const UINT32 width = (plane == 0) ? h264->YUVWidth : stride;
++		for (UINT32 y = 0; y < heights[plane]; y++)
++		{
++			const UINT16* src =
++			    (const UINT16*)&h264->pYUVData[plane][1ull * y * h264->iStride[plane]];
++			for (UINT32 x = 0; x < width; x++)
++				dst[x] = (BYTE)(((src[x] >> 6) * 255u + 511u) / 1023u);
++			dst += stride;
++		}
++	}
++
++	const BOOL rc =
++	    yuv420_context_decode_nv12(h264->yuv, planes, strides, h264->YUVHeight, DstFormat, pDstData,
++	                               nDstStep, regionRects, numRegionRects);
++	winpr_aligned_free(buffer);
++	return rc;
++}
++
 +/* Converts the regions of the published picture, they must be inside of it */
 +WINPR_ATTR_NODISCARD
 +static BOOL h264_convert_picture(H264_CONTEXT* h264, DWORD DstFormat, BYTE* pDstData,
@@ -4713,6 +6001,9 @@ index 4aceecb..7de54be 100644
 +	if (h264->yuv444)
 +		return yuv444_planes_decode(h264, DstFormat, pDstData, nDstStep, regionRects,
 +		                            numRegionRects);
++
++	if (h264->p010)
++		return h264_convert_p010(h264, DstFormat, pDstData, nDstStep, regionRects, numRegionRects);
 +
 +	if (h264->nv12)
 +	{
@@ -4747,7 +6038,7 @@ index 4aceecb..7de54be 100644
  /* A failure is what remains unless the decode gets to its end */
  static void h264_last_decode_begin(H264_CONTEXT* h264)
  {
-@@ -335,7 +377,6 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize,
+@@ -335,7 +420,6 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize,
                        UINT32 numRegionRects)
  {
  	int status = 0;
@@ -4755,7 +6046,7 @@ index 4aceecb..7de54be 100644
  
  	if (!h264)
  		return -1001;
-@@ -361,30 +402,9 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize,
+@@ -361,30 +445,9 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize,
  	if (status < 0)
  		return status;
  
@@ -4789,7 +6080,7 @@ index 4aceecb..7de54be 100644
  		return -1002;
  
  	h264->lastDecode.status = FREERDP_DECODE_PICTURE;
-@@ -959,7 +979,7 @@ static INT32 h264_subsystem_compress(H264_CONTEXT* h264, const BYTE** pcYUVData,
+@@ -959,7 +1022,7 @@ static INT32 h264_subsystem_compress(H264_CONTEXT* h264, const BYTE** pcYUVData,
  	WINPR_ASSERT(h264->subsystem->Compress);
  
  	const INT32 rc = h264->subsystem->Compress(h264, pcYUVData, iStride, ppDstData, pDstSize);
@@ -4798,7 +6089,15 @@ index 4aceecb..7de54be 100644
  		return rc;
  	if (!h264_declare_no_reorder(h264, ppDstData, pDstSize))
  		return -1;
-@@ -1561,6 +1581,13 @@ static BOOL h264_context_init(H264_CONTEXT* h264)
+@@ -1551,6 +1614,7 @@ static BOOL h264_context_init(H264_CONTEXT* h264)
+ 	h264->subsystem = nullptr;
+ 	h264->yuv444 = FALSE;
+ 	h264->nv12 = FALSE;
++	h264->p010 = FALSE;
+ 	if (!InitOnceExecuteOnce(&subsystems_once, h264_register_subsystems, nullptr, nullptr))
+ 		return FALSE;
+ 
+@@ -1561,6 +1625,13 @@ static BOOL h264_context_init(H264_CONTEXT* h264)
  		if (!subsystem || !subsystem->Init)
  			break;
  
@@ -4812,7 +6111,7 @@ index 4aceecb..7de54be 100644
  		if (subsystem->Init(h264))
  		{
  			h264->subsystem = subsystem;
-@@ -1630,10 +1657,10 @@ BOOL h264_context_reset(H264_CONTEXT* h264, UINT32 width, UINT32 height)
+@@ -1630,10 +1701,10 @@ BOOL h264_context_reset(H264_CONTEXT* h264, UINT32 width, UINT32 height)
  
  H264_CONTEXT* h264_context_new(BOOL Compressor)
  {
@@ -4825,7 +6124,7 @@ index 4aceecb..7de54be 100644
  {
  	H264_CONTEXT* h264 = (H264_CONTEXT*)calloc(1, sizeof(H264_CONTEXT));
  	if (!h264)
-@@ -1646,6 +1673,7 @@ H264_CONTEXT* h264_context_new_ex(BOOL Compressor, BOOL hevc, BOOL hevc444)
+@@ -1646,6 +1717,7 @@ H264_CONTEXT* h264_context_new_ex(BOOL Compressor, BOOL hevc, BOOL hevc444)
  
  	h264->hevc = hevc;
  	h264->hevc444 = hevc444;
@@ -4833,7 +6132,7 @@ index 4aceecb..7de54be 100644
  	h264->Compressor = Compressor;
  	if (Compressor)
  	{
-@@ -1745,6 +1773,9 @@ BOOL h264_context_set_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option, UIN
+@@ -1745,6 +1817,9 @@ BOOL h264_context_set_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option, UIN
  			h264->hwAccel = (value);
  			IFCALL(h264->subsystem->Uninit, h264);
  			return IFCALLRESULT(TRUE, h264->subsystem->Init, h264);
@@ -4843,7 +6142,7 @@ index 4aceecb..7de54be 100644
  		case H264_CONTEXT_OPTION_HEVC:
  		{
  			const BOOL hevc = value != 0;
-@@ -1803,6 +1834,8 @@ UINT32 h264_context_get_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option)
+@@ -1803,6 +1878,8 @@ UINT32 h264_context_get_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option)
  			return h264->UsageType;
  		case H264_CONTEXT_OPTION_HW_ACCEL:
  			return h264->hwAccel;
@@ -4852,7 +6151,7 @@ index 4aceecb..7de54be 100644
  		case H264_CONTEXT_OPTION_HEVC:
  			return h264->hevc ? 1 : 0;
  		case H264_CONTEXT_OPTION_HEVC444:
-@@ -1846,7 +1879,10 @@ static BOOL test_av1(BOOL Compressor, UINT32 flags)
+@@ -1846,7 +1923,10 @@ static BOOL test_av1(BOOL Compressor, UINT32 flags)
  	if (flags == FREERDP_CODEC_AV1_I444)
  		profile = 1;
  	BOOL decoder = TRUE;
@@ -4864,10 +6163,10 @@ index 4aceecb..7de54be 100644
  	freerdp_av1_context_free(av1);
  	return decoder;
 diff --git a/libfreerdp/codec/h264.h b/libfreerdp/codec/h264.h
-index d77a90d..66a9127 100644
+index d77a90d..3de1bd2 100644
 --- a/libfreerdp/codec/h264.h
 +++ b/libfreerdp/codec/h264.h
-@@ -97,11 +97,15 @@ extern "C"
+@@ -97,11 +97,16 @@ extern "C"
  
  		BOOL hevc;    /**< decode H.265/HEVC instead of H.264 */
  		BOOL hevc444; /**< the HEVC stream is 4:4:4, needs a subsystem with SupportsHEVC444 */
@@ -4877,13 +6176,14 @@ index d77a90d..66a9127 100644
  		BOOL nv12;    /**< set by the subsystem: pYUVData holds a 4:2:0 picture as NV12, Y and
  		               *   one plane of interleaved U/V pairs (pYUVData[2] unused), instead of
  		               *   I420 */
++		BOOL p010;    /**< with nv12: the samples have 10 bits, the upper ones of 16 (P010) */
 +		BOOL hwPicture; /**< H264_CONTEXT_OPTION_HW_PICTURE: the subsystem sets picture, and keeps
 +		                 *   it and the published planes until the next picture is decoded */
 +		void* picture;
  		FREERDP_DECODE_RESULT lastDecode;
  	};
  
-@@ -155,7 +159,7 @@ extern "C"
+@@ -155,7 +160,7 @@ extern "C"
  	                                    const RECTANGLE_16* regionRects, UINT32 numRegionRects);
  
  	WINPR_ATTR_MALLOC(h264_context_free, 1)
@@ -4893,7 +6193,7 @@ index d77a90d..66a9127 100644
  	WINPR_ATTR_NODISCARD
  	BOOL avc444_ensure_buffer(H264_CONTEXT* h264, DWORD nDstHeight);
 diff --git a/libfreerdp/codec/h264_videotoolbox.m b/libfreerdp/codec/h264_videotoolbox.m
-index 2907022..eb97954 100644
+index 2907022..7804192 100644
 --- a/libfreerdp/codec/h264_videotoolbox.m
 +++ b/libfreerdp/codec/h264_videotoolbox.m
 @@ -1,6 +1,6 @@
@@ -4957,7 +6257,7 @@ index 2907022..eb97954 100644
  WINPR_ATTR_NODISCARD
  static BOOL videotoolbox_save_parameter(H264_CONTEXT_VIDEOTOOLBOX *sys, const BYTE *nal,
                                          size_t length)
-@@ -216,20 +246,248 @@ static BOOL videotoolbox_save_parameter(H264_CONTEXT_VIDEOTOOLBOX *sys, const BY
+@@ -216,20 +246,249 @@ static BOOL videotoolbox_save_parameter(H264_CONTEXT_VIDEOTOOLBOX *sys, const BY
  			return FALSE;
  		parameter = &sys->pps[id];
  	}
@@ -5188,7 +6488,7 @@ index 2907022..eb97954 100644
 +}
 +
 +WINPR_ATTR_NODISCARD
-+static CMVideoFormatDescriptionRef videotoolbox_av1_format(H264_CONTEXT *h264)
++static CMVideoFormatDescriptionRef videotoolbox_av1_format(H264_CONTEXT *h264, BOOL *tenBit)
 +{
 +	WINPR_ASSERT(h264);
 +
@@ -5209,6 +6509,7 @@ index 2907022..eb97954 100644
 +		CFRelease(format.description);
 +		return nullptr;
 +	}
++	*tenBit = format.tenBit;
 +	return format.description;
 +}
 +#endif
@@ -5216,7 +6517,7 @@ index 2907022..eb97954 100644
  static void videotoolbox_release_image(H264_CONTEXT *h264)
  {
  	WINPR_ASSERT(h264);
-@@ -245,6 +503,7 @@ static void videotoolbox_release_image(H264_CONTEXT *h264)
+@@ -245,6 +504,7 @@ static void videotoolbox_release_image(H264_CONTEXT *h264)
  		sys->image = nullptr;
  	}
  	sys->imageLocked = FALSE;
@@ -5224,7 +6525,7 @@ index 2907022..eb97954 100644
  	h264_clear_decoded(h264);
  }
  
-@@ -299,17 +558,40 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+@@ -299,17 +559,41 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
  		return TRUE;
  	const H264_VT_PARAMETER_SET *pps = &sys->pps[ppsId];
  	const H264_VT_PARAMETER_SET *sps = &sys->sps[pps->spsId];
@@ -5237,10 +6538,11 @@ index 2907022..eb97954 100644
 -	OSStatus status = CMVideoFormatDescriptionCreateFromH264ParameterSets(
 -	    kCFAllocatorDefault, ARRAYSIZE(parameters), parameters, lengths, 4, &format);
 +	OSStatus status = noErr;
++	BOOL tenBit = FALSE;
 +#if defined(WITH_GFX_AV1)
 +	if (h264->av1)
 +	{
-+		format = videotoolbox_av1_format(h264);
++		format = videotoolbox_av1_format(h264, &tenBit);
 +		if (!format)
 +			return FALSE;
 +	}
@@ -5271,7 +6573,7 @@ index 2907022..eb97954 100644
  		free(str);
  		return FALSE;
  	}
-@@ -318,8 +600,11 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+@@ -318,8 +602,15 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
  	const BOOL fullRange =
  	    CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_FullRangeVideo) ==
  	    kCFBooleanTrue;
@@ -5282,10 +6584,14 @@ index 2907022..eb97954 100644
 +	if (h264->hwPicture) /* what the hardware decodes to and Metal can read */
 +		pixelFormat = fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
 +		                        : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
++	/* VideoToolbox reduces 10 bit samples to 8 for all others */
++	if (h264->hwPicture && tenBit)
++		pixelFormat = fullRange ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
++		                        : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
  	if (sys->session && (sys->pixelFormat == pixelFormat) &&
  	    VTDecompressionSessionCanAcceptFormatDescription(sys->session, format))
  	{
-@@ -332,17 +617,27 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+@@ -332,17 +623,27 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
  
  	videotoolbox_destroy_session(h264);
  	CFNumberRef pixel = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixelFormat);
@@ -5317,7 +6623,7 @@ index 2907022..eb97954 100644
  	if (!attributes)
  	{
  		CFRelease(format);
-@@ -357,7 +652,8 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+@@ -357,7 +658,8 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
  	if (status != noErr)
  	{
  		char *str = osstatus2str(status);
@@ -5327,7 +6633,7 @@ index 2907022..eb97954 100644
  		free(str);
  		CFRelease(format);
  		return FALSE;
-@@ -377,8 +673,8 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+@@ -377,8 +679,8 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
  		if (status == noErr)
  		{
  			h264->hwAccel = (hardware == kCFBooleanTrue);
@@ -5338,7 +6644,7 @@ index 2907022..eb97954 100644
  		}
  		if (hardware)
  			CFRelease(hardware);
-@@ -399,32 +695,42 @@ static BOOL videotoolbox_map_image(H264_CONTEXT *h264)
+@@ -399,32 +701,45 @@ static BOOL videotoolbox_map_image(H264_CONTEXT *h264)
  
  	const size_t width = CVPixelBufferGetWidth(image);
  	const size_t height = CVPixelBufferGetHeight(image);
@@ -5358,12 +6664,14 @@ index 2907022..eb97954 100644
  	BYTE *planes[3] = WINPR_C_ARRAY_INIT;
  	UINT32 strides[3] = WINPR_C_ARRAY_INIT;
 -	for (size_t x = 0; x < 3; x++)
++	const BOOL tenBit = (sys->pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) ||
++	                    (sys->pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange);
 +	for (size_t x = 0; x < count; x++)
  	{
  		const size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, x);
  		const size_t planeWidth = (x == 0) ? width : (width + 1) / 2;
  		const size_t planeHeight = (x == 0) ? height : (height + 1) / 2;
-+		const size_t sampleSize = ((x == 1) && (count == 2)) ? 2 : 1;
++		const size_t sampleSize = (((x == 1) && (count == 2)) ? 2 : 1) * (tenBit ? 2 : 1);
  		BYTE *data = CVPixelBufferGetBaseAddressOfPlane(image, x);
 -		if (!data || (stride < planeWidth) || (stride > UINT32_MAX) ||
 +		if (!data || (stride < planeWidth * sampleSize) || (stride > UINT32_MAX) ||
@@ -5380,6 +6688,7 @@ index 2907022..eb97954 100644
 +		h264_set_decoded_nv12(h264, planes[0], strides[0], planes[1], strides[1],
 +		                      WINPR_ASSERTING_INT_CAST(UINT32, width),
 +		                      WINPR_ASSERTING_INT_CAST(UINT32, height));
++		h264->p010 = tenBit;
 +		h264->picture = image;
 +	}
 +	else
@@ -5388,7 +6697,7 @@ index 2907022..eb97954 100644
  	return TRUE;
  }
  
-@@ -446,23 +752,48 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+@@ -446,23 +761,48 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
  	size_t offset = 0;
  	UINT32 ppsId = UINT32_MAX;
  	BOOL idr = FALSE;
@@ -5442,7 +6751,7 @@ index 2907022..eb97954 100644
  		{
  			H264_VT_BITS bits = { .data = nal + 1, .size = length - 1 };
  			UINT32 value = 0;
-@@ -470,15 +801,12 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+@@ -470,15 +810,12 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
  			if (!videotoolbox_read_ue(&bits, &value) || !videotoolbox_read_ue(&bits, &value) ||
  			    !videotoolbox_read_ue(&bits, &slicePps) || (slicePps >= ARRAYSIZE(sys->pps)))
  				goto fail;
@@ -5461,7 +6770,7 @@ index 2907022..eb97954 100644
  		if ((length > UINT32_MAX - 4) || (sampleSize > UINT32_MAX - length - 4))
  			goto fail;
  		sampleSize += length + 4;
-@@ -490,7 +818,8 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+@@ -490,7 +827,8 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
  		goto fail;
  	if (sys->needsIdr && !idr)
  	{
@@ -5471,7 +6780,7 @@ index 2907022..eb97954 100644
  		goto fail;
  	}
  	OSStatus status = CMBlockBufferCreateWithMemoryBlock(
-@@ -504,14 +833,21 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+@@ -504,14 +842,21 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
  		goto fail;
  	offset = 0;
  	size_t written = 0;
@@ -5495,7 +6804,7 @@ index 2907022..eb97954 100644
  			continue;
  		bytes[written++] = (char)((length >> 24) & 0xFF);
  		bytes[written++] = (char)((length >> 16) & 0xFF);
-@@ -534,14 +870,19 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+@@ -534,14 +879,19 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
  		char *str1 = osstatus2str(status);
  		char *str2 = osstatus2str(output.status);
  		WLog_Print(h264->log, WLOG_WARN,
@@ -5517,7 +6826,7 @@ index 2907022..eb97954 100644
  	if (!videotoolbox_map_image(h264))
  		goto fail;
  	sys->needsIdr = FALSE;
-@@ -557,7 +898,8 @@ fail:
+@@ -557,7 +907,8 @@ fail:
  	{
  		/* A skipped/dropped reference picture makes subsequent P pictures unsafe. Keep
  		 * cached parameter sets, but require an IDR rather than displaying stale pixels. */
@@ -5527,7 +6836,7 @@ index 2907022..eb97954 100644
  		videotoolbox_destroy_session(h264);
  	}
  	return result;
-@@ -1166,6 +1508,7 @@ static void videotoolbox_uninit(H264_CONTEXT *h264)
+@@ -1166,6 +1517,7 @@ static void videotoolbox_uninit(H264_CONTEXT *h264)
  		return;
  	videotoolbox_release_image(h264);
  	videotoolbox_destroy_session(h264);
@@ -5535,7 +6844,7 @@ index 2907022..eb97954 100644
  	for (size_t x = 0; x < ARRAYSIZE(sys->sps); x++)
  		free(sys->sps[x].data);
  	for (size_t x = 0; x < ARRAYSIZE(sys->pps); x++)
-@@ -1179,7 +1522,19 @@ static BOOL videotoolbox_init(H264_CONTEXT *h264)
+@@ -1179,7 +1531,19 @@ static BOOL videotoolbox_init(H264_CONTEXT *h264)
  {
  	WINPR_ASSERT(h264);
  
@@ -5556,7 +6865,7 @@ index 2907022..eb97954 100644
  		return FALSE;
  
  	if (h264->Compressor)
-@@ -1191,7 +1546,7 @@ static BOOL videotoolbox_init(H264_CONTEXT *h264)
+@@ -1191,7 +1555,7 @@ static BOOL videotoolbox_init(H264_CONTEXT *h264)
  	sys->needsIdr = TRUE;
  	h264->pSystemData = sys;
  	h264->hwAccel = FALSE;
