@@ -21,7 +21,7 @@ Stats adds base RTT, pending input bytes, merged moves, video recovery attempts,
 
 The app draws the mouse pointer itself and moves it as soon as the trackpad or mouse moves, without waiting for a picture from the server. The server only sends the image of the pointer, so its theme, size and shape are those of the remote desktop. The pointer is hidden when the desktop hides it, for example after a touch.
 
-A matching `gnome-remote-desktop` leaves the pointer out of the picture when the client announces a color pointer cache of 17 entries, a cache that is not used otherwise. Other builds of the server keep drawing the pointer into the picture and tell the app to hide its own, so there is only one pointer in both cases. Turn off **Local Pointer** in the advanced bookmark settings to let the server draw it again.
+A matching `gnome-remote-desktop` (the patch is in [`server/`](server/README.md)) leaves the pointer out of the picture when the client announces a color pointer cache of 17 entries, a cache that is not used otherwise. Other builds of the server keep drawing the pointer into the picture and tell the app to hide its own, so there is only one pointer in both cases. Turn off **Local Pointer** in the advanced bookmark settings to let the server draw it again.
 
 When something on the computer moves the pointer, the server sends the new position. The app can not move the pointer of iPadOS, so the remote pointer continues from its own place, up to twice as fast or half as fast as the trackpad until both are at the same place again.
 
