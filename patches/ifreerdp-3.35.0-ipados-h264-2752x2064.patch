@@ -4713,7 +4713,7 @@ index 722bccc..8ca5f6b 100644
  
  @end
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 71f36d9..692351a 100644
+index 71f36d9..052fff8 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
 @@ -11,13 +11,19 @@
@@ -4736,7 +4736,7 @@ index 71f36d9..692351a 100644
  @class RDPSessionView;
  
  @interface RDPSessionDisplayLinkTarget : NSObject
-@@ -34,21 +40,58 @@
+@@ -34,21 +40,60 @@
  	id<MTLDevice> _metalDevice;
  	id<MTLCommandQueue> _commandQueue;
  	id<MTLRenderPipelineState> _pipelineState;
@@ -4782,6 +4782,8 @@ index 71f36d9..692351a 100644
 +	PointerComparison _comparison;
 +	CFTimeInterval _cursorMoved; // first move that is not on screen yet
 +	BOOL _showsMark;             // instead of a cursor that the server draws itself
++	NSUInteger _cursorMoves;
++	NSUInteger _updates;
  }
  
  - (void)configureMetal;
@@ -4796,7 +4798,7 @@ index 71f36d9..692351a 100644
  @end
  
  @implementation RDPSessionDisplayLinkTarget
-@@ -83,6 +126,7 @@
+@@ -83,6 +128,7 @@
  - (void)setSession:(RDPSession *)session
  {
  	_session = session;
@@ -4804,7 +4806,7 @@ index 71f36d9..692351a 100644
  	[self configureDesktopTexture];
  	[self setNeedsDisplayInRemoteRect:[self bounds]];
  }
-@@ -99,65 +143,203 @@
+@@ -99,65 +145,210 @@
  	_session = nil;
  	_pendingDirtyRect = CGRectNull;
  	_hasPendingDirtyRect = NO;
@@ -4861,6 +4863,7 @@ index 71f36d9..692351a 100644
 +	_hasCursorPosition = YES;
 +	if (_updateLink)
 +	{
++		_cursorMoves++;
 +		if (_cursorMoved == 0)
 +			_cursorMoved = CACurrentMediaTime();
 +		if (![_cursorImageView image])
@@ -4889,6 +4892,7 @@ index 71f36d9..692351a 100644
 +
 +		_comparison = (PointerComparison){ 0 };
 +		_cursorMoved = 0;
++		_cursorMoves = _updates = 0;
 +		UIUpdateLink *link = [UIUpdateLink updateLinkForView:self];
 +		__block RDPSessionView *view = self; // not retained
 +		[link addActionToPhase:[UIUpdateActionPhase afterCATransactionCommit]
@@ -4898,6 +4902,8 @@ index 71f36d9..692351a 100644
 +		               }];
 +		_updateLink = [link retain];
 +		[self requestPointerWay];
++		// Without this, the link has no effect and does not call its actions
++		[link setEnabled:YES];
 +	}
 +}
 +
@@ -4919,6 +4925,7 @@ index 71f36d9..692351a 100644
 +- (void)pointerDidUpdate:(UIUpdateInfo *)info
  {
 -	[_cursorImageView setHidden:YES];
++	_updates++;
 +	if (_cursorMoved == 0)
 +		return;
 +	const CFTimeInterval moved = _cursorMoved;
@@ -4936,7 +4943,9 @@ index 71f36d9..692351a 100644
 +	char text[1024];
 +	pointer_comparison_print(&_comparison, text, sizeof(text));
 +	NSProcessInfo *process = [NSProcessInfo processInfo];
-+	return [NSString stringWithFormat:@"%s\niPadOS %@ | screen %ld Hz | low power %d | heat %ld", text,
++	return [NSString stringWithFormat:@"%s\nmoves %lu | updates %lu | iPadOS %@ | %ld Hz | "
++	                                  @"low power %d | heat %ld",
++	                                  text, (unsigned long)_cursorMoves, (unsigned long)_updates,
 +	                                  [[UIDevice currentDevice] systemVersion],
 +	                                  (long)[[[self window] screen] maximumFramesPerSecond],
 +	                                  [process isLowPowerModeEnabled], (long)[process thermalState]];
@@ -5034,7 +5043,7 @@ index 71f36d9..692351a 100644
  }
  
  - (void)configureMetal
-@@ -191,6 +373,92 @@
+@@ -191,6 +382,92 @@
  	     "  constexpr sampler textureSampler(address::clamp_to_edge, filter::linear);\n"
  	     "  float4 color = desktop.sample(textureSampler, in.texCoord);\n"
  	     "  return float4(color.rgb, 1.0);\n"
@@ -5127,7 +5136,7 @@ index 71f36d9..692351a 100644
  	     "}\n";
  
  	NSError *error = nil;
-@@ -211,6 +479,13 @@
+@@ -211,6 +488,13 @@
  	[descriptor setFragmentFunction:fragmentFunction];
  	[[descriptor colorAttachments][0] setPixelFormat:MTLPixelFormatBGRA8Unorm];
  	_pipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -5141,7 +5150,7 @@ index 71f36d9..692351a 100644
  	[vertexFunction release];
  	[fragmentFunction release];
  	[library release];
-@@ -221,16 +496,78 @@
+@@ -221,16 +505,78 @@
  		return;
  	}
  
@@ -5221,7 +5230,7 @@ index 71f36d9..692351a 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  
-@@ -248,16 +585,20 @@
+@@ -248,16 +594,20 @@
  	                                                       width:width
  	                                                      height:height
  	                                                   mipmapped:NO];
@@ -5243,7 +5252,7 @@ index 71f36d9..692351a 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  }
-@@ -272,15 +613,54 @@
+@@ -272,15 +622,54 @@
  	if (CGRectIsNull(rect) || CGRectIsEmpty(rect))
  		return;
  
@@ -5300,7 +5309,7 @@ index 71f36d9..692351a 100644
  }
  
  - (void)didMoveToWindow
-@@ -289,27 +669,99 @@
+@@ -289,27 +678,99 @@
  	[self scheduleRender];
  }
  
@@ -5413,7 +5422,7 @@ index 71f36d9..692351a 100644
  	{
  		[_displayLink setPaused:YES];
  		return;
-@@ -323,29 +775,52 @@
+@@ -323,29 +784,52 @@
  		return;
  	}
  
@@ -5486,7 +5495,7 @@ index 71f36d9..692351a 100644
  
  	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
  	[[pass colorAttachments][0] setTexture:[drawable texture]];
-@@ -353,17 +828,66 @@
+@@ -353,17 +837,66 @@
  	[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
  	[[pass colorAttachments][0] setClearColor:MTLClearColorMake(0.0, 0.0, 0.0, 1.0)];
  
@@ -5559,7 +5568,7 @@ index 71f36d9..692351a 100644
  }
  
  static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
-@@ -491,14 +1015,21 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+@@ -491,14 +1024,21 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
  
  - (void)dealloc
  {
