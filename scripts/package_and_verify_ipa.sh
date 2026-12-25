@@ -107,6 +107,8 @@ DEVICE_FAMILIES="$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "${STAGE_A
 
 [[ "${BUNDLE_EXEC}" == "iFreeRDP" ]] || fail "Unexpected CFBundleExecutable: ${BUNDLE_EXEC}"
 echo "${DEVICE_FAMILIES}" | grep -q "2" || fail "UIDeviceFamily does not include iPad (2): ${DEVICE_FAMILIES}"
+[[ "${BUNDLE_ID}" == "com.freerdp.ifreerdp.upstreamtest" ]] || fail "The test app would replace the regular one: ${BUNDLE_ID}"
+strings "${STAGE_APP}/iFreeRDP" | grep "Direct picture test" >/dev/null || fail "The comparison is missing from the app"
 pass "Info.plist valid: ID=${BUNDLE_ID}, Exec=${BUNDLE_EXEC}, MinOS=${MIN_OS}, UIDeviceFamily=[iPhone+iPad], UILaunchScreen=present (native 2752x2064 enabled)"
 
 # 4. Collect all Mach-O binaries (main executable + all embedded frameworks)

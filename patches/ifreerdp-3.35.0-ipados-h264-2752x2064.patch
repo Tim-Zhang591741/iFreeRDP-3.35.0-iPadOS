@@ -255,11 +255,15 @@ index ed1cc51..38ac1bd 100644
  		if ((capsSet.flags & RDPGFX_CAPS_FLAG_HEVC_ENABLE) != 0)
  		{
 diff --git a/client/iOS/CMakeLists.txt b/client/iOS/CMakeLists.txt
-index 0e90f9d..283f9cb 100644
+index 0e90f9d..f7ca2d0 100644
 --- a/client/iOS/CMakeLists.txt
 +++ b/client/iOS/CMakeLists.txt
-@@ -137,6 +137,8 @@ set(SRCS
+@@ -135,8 +135,12 @@ set(SRCS
+     FreeRDP/ios_freerdp_ui.h
+     FreeRDP/ios_freerdp_ui.m
      main.m
++    Misc/PictureComparison.c
++    Misc/PictureComparison.h
      Misc/Reachability.h
      Misc/Reachability.m
 +    Misc/ScrollPrediction.c
@@ -267,7 +271,7 @@ index 0e90f9d..283f9cb 100644
      Misc/SFHFKeychainUtils.h
      Misc/SFHFKeychainUtils.m
      Misc/TSXTypes.h
-@@ -251,6 +253,9 @@ source_group(
+@@ -251,6 +255,9 @@ source_group(
  # import libraries
  find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
  find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
@@ -277,7 +281,7 @@ index 0e90f9d..283f9cb 100644
  find_library(SECURITY_FRAMEWORK Security REQUIRED)
  find_library(UIKIT_FRAMEWORK UIKit REQUIRED)
  find_library(SYSTEMCONFIGURATION_FRAMEWORK SystemConfiguration REQUIRED)
-@@ -262,6 +267,9 @@ find_library(GAMECONTROLLER_FRAMEWORK GameController REQUIRED)
+@@ -262,6 +269,9 @@ find_library(GAMECONTROLLER_FRAMEWORK GameController REQUIRED)
  set(EXTRA_LIBS
      ${FOUNDATION_FRAMEWORK}
      ${COREGRAPHICS_FRAMEWORK}
@@ -287,6 +291,15 @@ index 0e90f9d..283f9cb 100644
      ${METAL_FRAMEWORK}
      ${QUARTZCORE_FRAMEWORK}
      ${SECURITY_FRAMEWORK}
+@@ -337,7 +347,7 @@ set_target_properties(
+              MACOSX_BUNDLE_BUNDLE_NAME ${PROJECT_NAME}
+              MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+              MACOSX_BUNDLE_COPYRIGHT "Copyright 2013-${VERSION_YEAR}. All Rights Reserved."
+-             MACOSX_BUNDLE_GUI_IDENTIFIER "com.freerdp.ifreerdp"
++             MACOSX_BUNDLE_GUI_IDENTIFIER "com.freerdp.ifreerdp.upstreamtest"
+              MACOSX_BUNDLE_ICON_FILE "FreeRDP_OSX.icns"
+              MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/iFreeRDP.plist.in
+              MACOSX_BUNDLE_INFO_STRING "iFreeRDP"
 diff --git a/client/iOS/Controllers/AdvancedBookmarkEditorController.m b/client/iOS/Controllers/AdvancedBookmarkEditorController.m
 index 1df4fea..e3a08f3 100644
 --- a/client/iOS/Controllers/AdvancedBookmarkEditorController.m
@@ -357,7 +370,7 @@ index 1df4fea..e3a08f3 100644
  			break;
  	}
 diff --git a/client/iOS/Controllers/RDPSessionViewController.h b/client/iOS/Controllers/RDPSessionViewController.h
-index dd9cff2..d5cc181 100644
+index dd9cff2..80a52c0 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.h
 +++ b/client/iOS/Controllers/RDPSessionViewController.h
 @@ -16,6 +16,13 @@
@@ -374,7 +387,7 @@ index dd9cff2..d5cc181 100644
  @interface RDPSessionViewController
      : UIViewController <RDPSessionDelegate, AdvancedKeyboardDelegate, RDPKeyboardDelegate,
                          UIScrollViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate,
-@@ -79,8 +86,31 @@
+@@ -79,8 +86,32 @@
  	// last local clipboard change already sent to the server
  	NSInteger _pasteboard_change_count;
  
@@ -403,11 +416,12 @@ index dd9cff2..d5cc181 100644
 +	uint64_t _stats_prev_tx_bytes;
 +	uint64_t _stats_prev_frames;
 +	BOOL _stats_hud_visible;
++	PictureComparison _comparison;
  }
  
  - (id)initWithNibName:(NSString *)nibNameOrNil
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index e16ddee..3c7ed74 100644
+index e16ddee..72dee9b 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
 @@ -22,6 +22,15 @@
@@ -512,7 +526,7 @@ index e16ddee..3c7ed74 100644
 +	// pass-through HUD overlay (hidden by default so original UI is untouched)
 +	_stats_hud_label = [[RDPStatsHudLabel alloc] initWithFrame:CGRectZero];
 +	[_stats_hud_label setUserInteractionEnabled:NO];
-+	[_stats_hud_label setNumberOfLines:6];
++	[_stats_hud_label setNumberOfLines:0];
 +	[_stats_hud_label setFont:[UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightMedium]];
 +	[_stats_hud_label setTextColor:[UIColor whiteColor]];
 +	[_stats_hud_label setBackgroundColor:[UIColor colorWithWhite:0.08 alpha:0.78]];
@@ -924,15 +938,15 @@ index e16ddee..3c7ed74 100644
  	// scroll type mask lets this pan recognizer receive pointer scroll device events.
 -	UIPanGestureRecognizer *scrollRecognizer =
 +	UIPanGestureRecognizer *wheelRecognizer =
++	    [[[UIPanGestureRecognizer alloc] initWithTarget:self
++	                                             action:@selector(handleScroll:)] autorelease];
++	[wheelRecognizer setAllowedScrollTypesMask:UIScrollTypeMaskDiscrete];
++	[wheelRecognizer setDelegate:self];
++	UIPanGestureRecognizer *trackpadRecognizer =
  	    [[[UIPanGestureRecognizer alloc] initWithTarget:self
  	                                             action:@selector(handleScroll:)] autorelease];
 -	[scrollRecognizer setAllowedScrollTypesMask:UIScrollTypeMaskAll];
 -	[scrollRecognizer setDelegate:self];
-+	[wheelRecognizer setAllowedScrollTypesMask:UIScrollTypeMaskDiscrete];
-+	[wheelRecognizer setDelegate:self];
-+	UIPanGestureRecognizer *trackpadRecognizer =
-+	    [[[UIPanGestureRecognizer alloc] initWithTarget:self
-+	                                             action:@selector(handleScroll:)] autorelease];
 +	[trackpadRecognizer setAllowedScrollTypesMask:UIScrollTypeMaskContinuous];
 +	[trackpadRecognizer setDelegate:self];
  
@@ -1081,7 +1095,7 @@ index e16ddee..3c7ed74 100644
  }
  
  - (BOOL)isKeyboardActive
-@@ -1718,4 +1997,82 @@
+@@ -1718,4 +1997,94 @@
  	                                         : (IsPad() ? 320.0 : 290.0);
  }
  
@@ -1108,7 +1122,7 @@ index e16ddee..3c7ed74 100644
 +
 +	const CGFloat maxWidth =
 +	    MAX(220.0, [[self view] bounds].size.width - safe.left - safe.right - (margin * 2.0));
-+	CGSize fitted = [_stats_hud_label sizeThatFits:CGSizeMake(maxWidth, 140.0)];
++	CGSize fitted = [_stats_hud_label sizeThatFits:CGSizeMake(maxWidth, 600.0)];
 +	const CGFloat boxW = MIN(maxWidth, ceil(fitted.width));
 +	const CGFloat boxH = MAX(44.0, ceil(fitted.height));
 +	const CGFloat boxX = [[self view] bounds].size.width - safe.right - margin - boxW;
@@ -1131,7 +1145,17 @@ index e16ddee..3c7ed74 100644
 +	                                                prevRxBytes:&_stats_prev_rx_bytes
 +	                                                prevTxBytes:&_stats_prev_tx_bytes
 +	                                                 prevFrames:&_stats_prev_frames];
-+	NSString *display = [_session_view renderStatistics];
++	NSString *display = @"This device cannot draw pictures directly";
++	if ([_session_view canDrawPictures])
++	{
++		PictureCosts costs = [_session comparisonCosts];
++		const PictureCosts view = [_session_view comparisonCosts];
++		picture_costs_add(&costs, &view, 1);
++		[_session setViewDrawsPictures:picture_comparison_step(&_comparison, &costs)];
++		char text[1024];
++		picture_comparison_print(&_comparison, text, sizeof(text));
++		display = @(text);
++	}
 +	[_stats_hud_label setText:[NSString stringWithFormat:@"%@\n%@", summary ?: @"", display]];
 +	[self layoutStatsHud];
 +}
@@ -1142,6 +1166,7 @@ index e16ddee..3c7ed74 100644
 +	_stats_hud_visible = !_stats_hud_visible;
 +	if (_stats_hud_visible)
 +	{
++		_comparison = (PictureComparison){ 0 };
 +		_stats_last_timestamp = 0.0;
 +		_stats_prev_rx_bytes = 0;
 +		_stats_prev_tx_bytes = 0;
@@ -1160,6 +1185,7 @@ index e16ddee..3c7ed74 100644
 +	{
 +		[self stopStatsHudTimer];
 +		[_stats_hud_label setHidden:YES];
++		[_session setViewDrawsPictures:[_session_view canDrawPictures]];
 +	}
 +}
 +
@@ -1180,7 +1206,7 @@ index 63a1fdd..f15305c 100644
  		<false/>
  		<key>tsg_hostname</key>
 diff --git a/client/iOS/FreeRDP/ios_freerdp.h b/client/iOS/FreeRDP/ios_freerdp.h
-index 7b29d58..4268802 100644
+index 7b29d58..c3b9cd8 100644
 --- a/client/iOS/FreeRDP/ios_freerdp.h
 +++ b/client/iOS/FreeRDP/ios_freerdp.h
 @@ -17,6 +17,10 @@
@@ -1202,7 +1228,7 @@ index 7b29d58..4268802 100644
  	DispClientContext *disp;
  	BOOL dispActivated;
  } mfContext;
-@@ -58,9 +63,17 @@ struct mf_info
+@@ -58,9 +63,19 @@ struct mf_info
  	CGContextRef bitmap_context;
  
  	// Events
@@ -1212,6 +1238,8 @@ index 7b29d58..4268802 100644
  	HANDLE handle;
 +	UINT32 mergedMoves;
 +	pcRdpgfxDecodeResult reportDecode;
++	pcRdpgfxSurfaceCommand surfaceCommand;
++	pcRdpgfxEndFrame endFrame;
 +	BOOL background;
 +	BOOL awaitingPicture;
 +	UINT32 failedPictures;
@@ -1223,7 +1251,7 @@ index 7b29d58..4268802 100644
  	// Tracking connection state
  	volatile TSXConnectionState connection_state;
 diff --git a/client/iOS/FreeRDP/ios_freerdp.m b/client/iOS/FreeRDP/ios_freerdp.m
-index d43b8b8..9ac9081 100644
+index d43b8b8..5bb89c8 100644
 --- a/client/iOS/FreeRDP/ios_freerdp.m
 +++ b/client/iOS/FreeRDP/ios_freerdp.m
 @@ -9,6 +9,7 @@
@@ -1234,7 +1262,16 @@ index d43b8b8..9ac9081 100644
  #import <winpr/clipboard.h>
  
  #import <freerdp/gdi/gdi.h>
-@@ -42,6 +43,108 @@ typedef struct
+@@ -20,6 +21,8 @@
+ #import <freerdp/gdi/gfx.h>
+ #import <freerdp/client/cliprdr.h>
+ 
++#import <QuartzCore/QuartzCore.h>
++
+ #import "ios_freerdp.h"
+ #import "ios_freerdp_ui.h"
+ #import "ios_freerdp_events.h"
+@@ -42,6 +45,131 @@ typedef struct
  
  #pragma mark Connection helpers
  
@@ -1281,6 +1318,8 @@ index d43b8b8..9ac9081 100644
 +	mfInfo *mfi = MFI_FROM_INSTANCE(gdi->context->instance);
 +	if (mfi->reportDecode)
 +		mfi->reportDecode(gfx, codec, result, ns);
++	if (result->status == FREERDP_DECODE_PICTURE)
++		[mfi->session comparisonDecoded:ns / 1e9];
 +	if (codec != RDPGFX_CODECID_AVC420 && codec != RDPGFX_CODECID_AVC444 &&
 +	    codec != RDPGFX_CODECID_AVC444v2 && codec != RDPGFX_CODECID_HEVC420 &&
 +	    codec != RDPGFX_CODECID_AV1)
@@ -1315,6 +1354,27 @@ index d43b8b8..9ac9081 100644
 +	}
 +}
 +
++// Time what a frame takes on this thread. The decoder reports its own share.
++static UINT ios_surface_command(RdpgfxClientContext *gfx, const RDPGFX_SURFACE_COMMAND *cmd)
++{
++	rdpGdi *gdi = (rdpGdi *)gfx->custom;
++	mfInfo *mfi = MFI_FROM_INSTANCE(gdi->context->instance);
++	const double start = CACurrentMediaTime();
++	const UINT status = mfi->surfaceCommand(gfx, cmd);
++	[mfi->session comparisonSpent:CACurrentMediaTime() - start];
++	return status;
++}
++
++static UINT ios_end_frame(RdpgfxClientContext *gfx, const RDPGFX_END_FRAME_PDU *end)
++{
++	rdpGdi *gdi = (rdpGdi *)gfx->custom;
++	mfInfo *mfi = MFI_FROM_INSTANCE(gdi->context->instance);
++	const double start = CACurrentMediaTime();
++	const UINT status = mfi->endFrame(gfx, end);
++	[mfi->session comparisonSpent:CACurrentMediaTime() - start];
++	return status;
++}
++
 +static BOOL ios_needs_video_recovery(mfInfo *mfi)
 +{
 +	@synchronized(mfi->events)
@@ -1343,7 +1403,7 @@ index d43b8b8..9ac9081 100644
  static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConnectedEventArgs *e)
  {
  	WLog_INFO(TAG, "ios_OnChannelConnectedEventHandler, channel %s", e->name);
-@@ -63,6 +166,16 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
+@@ -63,6 +191,23 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
  		{
  			if (!gdi_graphics_pipeline_init(afc->_p.gdi, (RdpgfxClientContext *)e->pInterface))
  				WLog_ERR(TAG, "gdi_graphics_pipeline_init failed");
@@ -1356,11 +1416,18 @@ index d43b8b8..9ac9081 100644
 +					gfx->DecodeResult = ios_decode_result;
 +				}
 +				gfx->VideoPicture = ios_video_picture;
++				if (gfx->SurfaceCommand != ios_surface_command)
++				{
++					afc->mfi->surfaceCommand = gfx->SurfaceCommand;
++					afc->mfi->endFrame = gfx->EndFrame;
++					gfx->SurfaceCommand = ios_surface_command;
++					gfx->EndFrame = ios_end_frame;
++				}
 +			}
  		}
  		else
  		{
-@@ -78,6 +191,8 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
+@@ -78,6 +223,8 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
  	{
  		ios_disp_init(afc, (DispClientContext *)e->pInterface);
  	}
@@ -1369,7 +1436,7 @@ index d43b8b8..9ac9081 100644
  }
  
  static void ios_OnChannelDisconnectedEventHandler(void *context,
-@@ -100,7 +215,12 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
+@@ -100,7 +247,17 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
  	{
  		if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
  		{
@@ -1377,13 +1444,18 @@ index d43b8b8..9ac9081 100644
 +			RdpgfxClientContext *gfx = (RdpgfxClientContext *)e->pInterface;
 +			if (gfx->DecodeResult == ios_decode_result)
 +				gfx->DecodeResult = afc->mfi->reportDecode;
++			if (gfx->SurfaceCommand == ios_surface_command)
++			{
++				gfx->SurfaceCommand = afc->mfi->surfaceCommand;
++				gfx->EndFrame = afc->mfi->endFrame;
++			}
 +			// The session keeps its last picture on screen until the next connection resets it.
 +			gfx->VideoPicture = nullptr;
 +			gdi_graphics_pipeline_uninit(afc->_p.gdi, gfx);
  		}
  		else
  		{
-@@ -116,6 +236,8 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
+@@ -116,6 +273,8 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
  	{
  		ios_disp_uninit(afc, (DispClientContext *)e->pInterface);
  	}
@@ -1392,7 +1464,7 @@ index d43b8b8..9ac9081 100644
  }
  
  static BOOL ios_pre_connect(freerdp *instance)
-@@ -134,6 +256,9 @@ static BOOL ios_pre_connect(freerdp *instance)
+@@ -134,6 +293,9 @@ static BOOL ios_pre_connect(freerdp *instance)
  	                               Password && (Password && (strlen(Password) > 0))))
  		return FALSE;
  
@@ -1402,7 +1474,7 @@ index d43b8b8..9ac9081 100644
  	if (!freerdp_settings_set_bool(settings, FreeRDP_GrabMouse, TRUE))
  		return FALSE;
  
-@@ -376,7 +501,7 @@ int ios_run_freerdp(freerdp *instance)
+@@ -376,7 +538,7 @@ int ios_run_freerdp(freerdp *instance)
  
  	mfi->connection_state = TSXConnectionConnected;
  	// Connection main loop
@@ -1411,7 +1483,7 @@ index d43b8b8..9ac9081 100644
  
  	while (!freerdp_shall_disconnect_context(instance->context))
  	{
-@@ -385,14 +510,14 @@ int ios_run_freerdp(freerdp *instance)
+@@ -385,14 +547,14 @@ int ios_run_freerdp(freerdp *instance)
  		HANDLE handles[MAXIMUM_WAIT_OBJECTS] = WINPR_C_ARRAY_INIT;
  		pool = [[NSAutoreleasePool alloc] init];
  
@@ -1428,7 +1500,7 @@ index d43b8b8..9ac9081 100644
  
  		status = WaitForMultipleObjects(nCount, handles, FALSE, INFINITE);
  
-@@ -409,18 +534,29 @@ int ios_run_freerdp(freerdp *instance)
+@@ -409,18 +571,29 @@ int ios_run_freerdp(freerdp *instance)
  			break;
  		}
  
@@ -1463,7 +1535,7 @@ index d43b8b8..9ac9081 100644
  	CGContextRelease(mfi->bitmap_context);
  	mfi->bitmap_context = nullptr;
  	mfi->connection_state = TSXConnectionDisconnected;
-@@ -449,7 +585,7 @@ static BOOL ios_client_new(freerdp *instance, rdpContext *context)
+@@ -449,7 +622,7 @@ static BOOL ios_client_new(freerdp *instance, rdpContext *context)
  	ctx->mfi->_context = context;
  	ctx->mfi->instance = instance;
  
@@ -1472,7 +1544,7 @@ index d43b8b8..9ac9081 100644
  		return FALSE;
  
  	instance->PreConnect = ios_pre_connect;
-@@ -471,7 +607,7 @@ static void ios_client_free(freerdp *instance, rdpContext *context)
+@@ -471,7 +644,7 @@ static void ios_client_free(freerdp *instance, rdpContext *context)
  		return;
  
  	mfi = ((mfContext *)context)->mfi;
@@ -1911,6 +1983,217 @@ index 59eb05a..b542314 100644
  
  	return TRUE;
  }
+diff --git a/client/iOS/Misc/PictureComparison.c b/client/iOS/Misc/PictureComparison.c
+new file mode 100644
+index 0000000..c4a5ace
+--- /dev/null
++++ b/client/iOS/Misc/PictureComparison.c
+@@ -0,0 +1,140 @@
++/*
++ Compares drawing decoded pictures directly with copying them, by turns on one connection
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#include "PictureComparison.h"
++
++#include <stdio.h>
++#include <sys/resource.h>
++
++#if defined(__APPLE__)
++#include <mach/mach.h>
++#endif
++
++// The caller's timer may fire a little early
++#define TURN_SETTLE 0.9
++#define TURN_LENGTH 4.9
++#define TURN_MIN_FRAMES 60 // fewer: nothing moved on the desktop
++
++void picture_costs_add(PictureCosts *costs, const PictureCosts *other, double sign)
++{
++	double *to = (double *)costs;
++	const double *from = (const double *)other;
++	for (size_t i = 0; i < sizeof(*costs) / sizeof(*to); i++)
++		to[i] += sign * from[i];
++}
++
++void picture_costs_sample(PictureCosts *costs)
++{
++	struct rusage usage;
++	if (getrusage(RUSAGE_SELF, &usage) == 0)
++		costs->cpu = (double)(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) +
++		             (double)(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6;
++#if defined(__APPLE__) && defined(__arm64__)
++	task_power_info_v2_data_t power;
++	mach_msg_type_number_t count = TASK_POWER_INFO_V2_COUNT;
++	if (task_info(mach_task_self(), TASK_POWER_INFO_V2, (task_info_t)&power, &count) ==
++	    KERN_SUCCESS)
++		costs->energy = (double)power.task_energy / 1e9;
++#endif
++}
++
++// direct, copied, copied, direct: a steady drift changes both alike
++static bool turn_is_direct(unsigned turn)
++{
++	return turn % 4 == 0 || turn % 4 == 3;
++}
++
++bool picture_comparison_step(PictureComparison *comparison, const PictureCosts *now)
++{
++	if (comparison->done)
++		return true;
++	if (comparison->since <= 0)
++		comparison->since = now->wall;
++
++	const double passed = now->wall - comparison->since;
++	if (!comparison->measuring && passed >= TURN_SETTLE)
++	{
++		comparison->start = *now;
++		comparison->measuring = true;
++	}
++	else if (passed >= TURN_LENGTH)
++	{
++		const unsigned way = turn_is_direct(comparison->turn);
++		PictureCosts costs = *now;
++		picture_costs_add(&costs, &comparison->start, -1);
++		if (costs.frames >= TURN_MIN_FRAMES && comparison->turns[way] < COMPARISON_TURNS)
++		{
++			comparison->cpu[way][comparison->turns[way]++] = costs.cpu / costs.frames;
++			picture_costs_add(&comparison->total[way], &costs, 1);
++		}
++		comparison->turn++;
++		comparison->since = now->wall;
++		comparison->measuring = false;
++		comparison->done = comparison->turns[0] == COMPARISON_TURNS &&
++		                   comparison->turns[1] == COMPARISON_TURNS;
++	}
++	return comparison->done || turn_is_direct(comparison->turn);
++}
++
++static double per(double value, double count)
++{
++	return count > 0 ? value / count : 0;
++}
++
++void picture_comparison_print(const PictureComparison *comparison, char *text, size_t size)
++{
++	const PictureCosts *a = &comparison->total[1];
++	const PictureCosts *b = &comparison->total[0];
++	double low[2] = { 0 };
++	double high[2] = { 0 };
++	for (unsigned way = 0; way < 2; way++)
++	{
++		for (unsigned i = 0; i < comparison->turns[way]; i++)
++		{
++			const double cpu = comparison->cpu[way][i] * 1000;
++			low[way] = i == 0 || cpu < low[way] ? cpu : low[way];
++			high[way] = i == 0 || cpu > high[way] ? cpu : high[way];
++		}
++	}
++
++	const char *state = "copying now";
++	if (comparison->done)
++		state = "DONE";
++	else if (turn_is_direct(comparison->turn))
++		state = "direct now";
++	snprintf(text, size,
++	         "Direct picture test %u+%u of %d+%d, %s\n"
++	         "                    direct   copied\n"
++	         "decoded fps        %7.1f  %7.1f\n"
++	         "on screen fps      %7.1f  %7.1f\n"
++	         "drawn directly     %6.0f%%  %6.0f%%\n"
++	         "decode ms          %7.2f  %7.2f\n"
++	         "after decode ms    %7.2f  %7.2f\n"
++	         "main thread ms     %7.2f  %7.2f\n"
++	         "GPU ms             %7.2f  %7.2f\n"
++	         "decoded>commit ms  %7.2f  %7.2f\n"
++	         "decoded>screen ms  %7.2f  %7.2f\n"
++	         "app CPU ms/frame   %7.2f  %7.2f\n"
++	         "  lowest turn      %7.2f  %7.2f\n"
++	         "  highest turn     %7.2f  %7.2f\n"
++	         "app CPU load       %6.1f%%  %6.1f%%\n"
++	         "app CPU power mW   %7.0f  %7.0f",
++	         comparison->turns[1], comparison->turns[0], COMPARISON_TURNS, COMPARISON_TURNS, state,
++	         per(a->frames, a->wall), per(b->frames, b->wall), per(a->presented, a->wall),
++	         per(b->presented, b->wall), per(a->direct * 100, a->renders),
++	         per(b->direct * 100, b->renders), per(a->decode * 1000, a->frames),
++	         per(b->decode * 1000, b->frames), per(a->after * 1000, a->frames),
++	         per(b->after * 1000, b->frames), per(a->main * 1000, a->renders),
++	         per(b->main * 1000, b->renders), per(a->gpu * 1000, a->renders),
++	         per(b->gpu * 1000, b->renders), per(a->committed * 1000, a->timed),
++	         per(b->committed * 1000, b->timed), per(a->visible * 1000, a->presented),
++	         per(b->visible * 1000, b->presented), per(a->cpu * 1000, a->frames),
++	         per(b->cpu * 1000, b->frames), low[1], low[0], high[1], high[0],
++	         per(a->cpu * 100, a->wall), per(b->cpu * 100, b->wall),
++	         per(a->energy * 1000, a->wall), per(b->energy * 1000, b->wall));
++}
+diff --git a/client/iOS/Misc/PictureComparison.h b/client/iOS/Misc/PictureComparison.h
+new file mode 100644
+index 0000000..346843d
+--- /dev/null
++++ b/client/iOS/Misc/PictureComparison.h
+@@ -0,0 +1,59 @@
++/*
++ Compares drawing decoded pictures directly with copying them, by turns on one connection
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#ifndef PICTURE_COMPARISON_H
++#define PICTURE_COMPARISON_H
++
++#include <stdbool.h>
++#include <stddef.h>
++
++#define COMPARISON_TURNS 8 // for each way
++
++// Running totals since the connection started, times are in seconds
++typedef struct
++{
++	double frames;    // decoded
++	double decode;    // until the decoder had them
++	double after;     // on the same thread, from there until the view was told
++	double renders;   // of the view
++	double direct;    // renders that drew a decoded picture
++	double main;      // on the main thread, for uploading and encoding
++	double gpu;       // for the renders
++	double timed;     // renders of a new frame
++	double committed; // from decoded to the render's end on the CPU
++	double presented; // frames on screen
++	double visible;   // from decoded to on screen
++	double cpu;       // of the whole app
++	double energy;    // J, of the whole app
++	double wall;
++} PictureCosts;
++
++// Start with all zero
++typedef struct
++{
++	PictureCosts start;
++	PictureCosts total[2]; // copied, direct
++	double cpu[2][COMPARISON_TURNS];
++	unsigned turns[2];
++	unsigned turn;
++	double since;
++	bool measuring;
++	bool done;
++} PictureComparison;
++
++void picture_costs_add(PictureCosts *costs, const PictureCosts *other, double sign);
++
++// What the system counts for the app: cpu and energy
++void picture_costs_sample(PictureCosts *costs);
++
++// Call about once a second. Returns if pictures are to be drawn directly from now on.
++bool picture_comparison_step(PictureComparison *comparison, const PictureCosts *now);
++
++void picture_comparison_print(const PictureComparison *comparison, char *text, size_t size);
++
++#endif
 diff --git a/client/iOS/Misc/ScrollPrediction.c b/client/iOS/Misc/ScrollPrediction.c
 new file mode 100644
 index 0000000..2495ac0
@@ -2214,10 +2497,10 @@ index 5768b57..ba9af6b 100644
  {
  	if ([[self delegate] respondsToSelector:@selector(modifiersChangedForKeyboard:)])
 diff --git a/client/iOS/Models/RDPSession.h b/client/iOS/Models/RDPSession.h
-index f49df81..ab2f5df 100644
+index f49df81..4de8b0e 100644
 --- a/client/iOS/Models/RDPSession.h
 +++ b/client/iOS/Models/RDPSession.h
-@@ -10,8 +10,10 @@
+@@ -10,8 +10,12 @@
  
  #import <Foundation/Foundation.h>
  #import <UIKit/UIKit.h>
@@ -2225,10 +2508,12 @@ index f49df81..ab2f5df 100644
  
  #include <freerdp/freerdp.h>
 +#include <freerdp/codec/region.h>
++
++#import "PictureComparison.h"
  
  // forward declaration
  @class RDPSession;
-@@ -23,9 +25,23 @@
+@@ -23,9 +27,23 @@
  extern NSString *TSXSessionDidDisconnectNotification;
  extern NSString *TSXSessionDidFailToConnectNotification;
  
@@ -2252,7 +2537,7 @@ index f49df81..ab2f5df 100644
  - (void)session:(RDPSession *)session didFailToConnect:(int)reason;
  - (void)sessionWillConnect:(RDPSession *)session;
  - (void)sessionDidConnect:(RDPSession *)session;
-@@ -37,6 +53,7 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -37,6 +55,7 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  - (void)sessionBitmapContextWillChange:(RDPSession *)session;
  - (void)sessionBitmapContextDidChange:(RDPSession *)session;
  - (void)session:(RDPSession *)session needsRedrawInRect:(CGRect)rect;
@@ -2260,7 +2545,7 @@ index f49df81..ab2f5df 100644
  - (void)session:(RDPSession *)session didSetRemoteCursor:(RDPCursor *)cursor;
  - (void)session:(RDPSession *)session didMoveRemoteCursor:(CGPoint)position;
  - (void)sessionDidHideRemoteCursor:(RDPSession *)session;
-@@ -69,6 +86,19 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -69,6 +88,25 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  
  	// flag if the session is suspended
  	BOOL _suspended;
@@ -2277,10 +2562,16 @@ index f49df81..ab2f5df 100644
 +	CGFloat _scrolled;
 +	CGRect _scrolledArea;
 +	BOOL _pictureQueued;
++
++	// For the comparison, guarded by _pictureLock: when the last frame was decoded, and the last
++	// one the view was told about
++	PictureCosts _costs;
++	double _decodedAt;
++	double _newestAt;
  
  	// flag that specifies whether the RDP toolbar is visible
  	BOOL _toolbar_visible;
-@@ -78,7 +108,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -78,12 +116,22 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  @property(readonly) ComputerBookmark *bookmark;
  @property(assign) id<RDPSessionDelegate> delegate;
  @property(assign) BOOL toolbarVisible;
@@ -2291,7 +2582,19 @@ index f49df81..ab2f5df 100644
  @property(readonly) NSCondition *uiRequestCompleted;
  
  // initialize a new session with the given bookmark
-@@ -103,6 +136,8 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ - (id)initWithBookmark:(ComputerBookmark *)bookmark;
+ 
++// for the comparison, on the thread of the graphics channel
++- (void)comparisonDecoded:(double)seconds;
++- (void)comparisonSpent:(double)seconds;
++// when the frame to render now was decoded, 0 if it is not new
++- (double)comparisonTakeDecoded;
++- (PictureCosts)comparisonCosts;
++
+ #pragma mark - session control functions
+ 
+ // connect the session
+@@ -103,6 +151,8 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  
  // send input event to the server
  - (void)sendInputEvent:(NSDictionary *)event;
@@ -2300,7 +2603,7 @@ index f49df81..ab2f5df 100644
  
  // tell the server whether the local clipboard has text
  - (void)sendClipboardHasText:(BOOL)hasText;
-@@ -111,7 +146,21 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -111,7 +161,21 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  - (void)sendMonitorLayoutWithSize:(CGSize)size;
  
  // session needs a refresh of its view
@@ -2323,7 +2626,7 @@ index f49df81..ab2f5df 100644
  
  // handle cursor updated event
  - (void)setRemoteCursor:(RDPCursor *)cursor;
-@@ -131,4 +180,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -131,4 +195,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  // returns the session's name (usually the label of the bookmark the session was created with)
  - (NSString *)sessionName;
  
@@ -2335,10 +2638,10 @@ index f49df81..ab2f5df 100644
 +
  @end
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index 44048ef..d07806f 100644
+index 44048ef..521365e 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
-@@ -12,6 +12,14 @@
+@@ -12,6 +12,15 @@
  #import "ios_freerdp_ui.h"
  #import "ios_freerdp_events.h"
  
@@ -2348,12 +2651,13 @@ index 44048ef..d07806f 100644
 +#include <freerdp/gdi/gdi.h>
 +#include <freerdp/utils/gfx.h>
 +
++#import <QuartzCore/QuartzCore.h>
 +#import <VideoToolbox/VideoToolbox.h>
 +
  #import "RDPSession.h"
  #import "RDPCursor.h"
  #import "TSXTypes.h"
-@@ -21,6 +29,13 @@
+@@ -21,6 +30,13 @@
  NSString *TSXSessionDidDisconnectNotification = @"TSXSessionDidDisconnect";
  NSString *TSXSessionDidFailToConnectNotification = @"TSXSessionDidFailToConnect";
  
@@ -2367,7 +2671,7 @@ index 44048ef..d07806f 100644
  @interface RDPSession (Private)
  - (void)runSession;
  - (void)runSessionFinished:(NSNumber *)result;
-@@ -100,6 +115,9 @@ static void freeArguments(int argc, char **argv)
+@@ -100,6 +116,9 @@ static void freeArguments(int argc, char **argv)
  	_toolbar_visible = YES;
  	_freerdp = ios_freerdp_new();
  	_ui_request_completed = [[NSCondition alloc] init];
@@ -2377,7 +2681,7 @@ index 44048ef..d07806f 100644
  	BOOL connected_via_3g = ![bookmark conntectedViaWLAN];
  
  	if (!addArgument(&argc, &argv, "iFreeRDP"))
-@@ -162,24 +180,48 @@ static void freeArguments(int argc, char **argv)
+@@ -162,24 +181,48 @@ static void freeArguments(int argc, char **argv)
  			goto out_free;
  	}
  
@@ -2439,7 +2743,7 @@ index 44048ef..d07806f 100644
  
  	if (!addArgument(&argc, &argv, "/cache:bitmap:on,glyph:on"))
  		goto out_free;
-@@ -244,6 +286,10 @@ static void freeArguments(int argc, char **argv)
+@@ -244,6 +287,10 @@ static void freeArguments(int argc, char **argv)
  			break;
  	}
  
@@ -2450,7 +2754,7 @@ index 44048ef..d07806f 100644
  	// ts gateway settings
  	if ([_params boolForKey:@"enable_tsg_settings"])
  	{
-@@ -290,6 +336,10 @@ out_free:
+@@ -290,6 +337,10 @@ out_free:
  	[_params release];
  	[_ui_request_completed release];
  	ios_freerdp_free(_freerdp);
@@ -2461,7 +2765,7 @@ index 44048ef..d07806f 100644
  	[super dealloc];
  }
  
-@@ -392,16 +442,40 @@ out_free:
+@@ -392,16 +443,40 @@ out_free:
  #pragma mark -
  #pragma mark Input events
  
@@ -2504,13 +2808,24 @@ index 44048ef..d07806f 100644
  	ios_events_send([self mfi],
  	                [NSDictionary dictionaryWithObjectsAndKeys:@"clipboard", @"type",
  	                                                           [NSNumber numberWithBool:hasText],
-@@ -420,10 +494,188 @@ out_free:
+@@ -420,10 +495,237 @@ out_free:
  #pragma mark -
  #pragma mark Server events (main thread)
  
 -- (void)setNeedsDisplayInRectAsValue:(NSValue *)rect_value
++// The view gets to know of the last frame, with _pictureLock held
++- (void)comparisonTold
++{
++	if (_decodedAt > 0)
++		_newestAt = _decodedAt;
++	_decodedAt = 0;
++}
++
 +- (void)queueDamage:(CGRect)rect
 +{
++	[_pictureLock lock];
++	[self comparisonTold];
++	[_pictureLock unlock];
 +	// Coalesce at the thread boundary, not just at the display link.
 +	@synchronized(self)
 +	{
@@ -2580,6 +2895,7 @@ index 44048ef..d07806f 100644
 +		CVPixelBufferRelease(_picture);
 +		_picture = picture;
 +		_pictureOrigin = origin;
++		[self comparisonTold];
 +		[self addMotionOfPicture:picture];
 +	}
 +	const BOOL notify = shown && !_pictureQueued;
@@ -2596,6 +2912,43 @@ index 44048ef..d07806f 100644
 +			    [[self delegate] sessionNeedsPictureRedraw:self];
 +		});
 +	return shown;
++}
++
++- (void)comparisonDecoded:(double)seconds
++{
++	[_pictureLock lock];
++	_costs.frames++;
++	_costs.decode += seconds;
++	_costs.after -= seconds; // it is in what comparisonSpent gets
++	_decodedAt = CACurrentMediaTime();
++	[_pictureLock unlock];
++}
++
++- (void)comparisonSpent:(double)seconds
++{
++	[_pictureLock lock];
++	_costs.after += seconds;
++	[_pictureLock unlock];
++}
++
++- (double)comparisonTakeDecoded
++{
++	[_pictureLock lock];
++	const double newest = _newestAt;
++	_newestAt = 0;
++	[_pictureLock unlock];
++	return newest;
++}
++
++- (PictureCosts)comparisonCosts
++{
++	[_pictureLock lock];
++	PictureCosts costs = _costs;
++	[_pictureLock unlock];
++
++	picture_costs_sample(&costs);
++	costs.wall = CACurrentMediaTime();
++	return costs;
 +}
 +
 +- (void)clearPicture
@@ -2696,7 +3049,7 @@ index 44048ef..d07806f 100644
  }
  
  - (void)setRemoteCursor:(RDPCursor *)cursor
-@@ -459,6 +711,41 @@ out_free:
+@@ -459,6 +761,41 @@ out_free:
  #pragma mark -
  #pragma mark interface functions
  
@@ -2738,7 +3091,7 @@ index 44048ef..d07806f 100644
  - (UIImage *)getScreenshotWithSize:(CGSize)size
  {
  	NSAssert([self mfi]->bitmap_context != nil,
-@@ -469,6 +756,7 @@ out_free:
+@@ -469,6 +806,7 @@ out_free:
  	CGContextScaleCTM(UIGraphicsGetCurrentContext(), 1.0, -1.0);
  	CGContextDrawImage(UIGraphicsGetCurrentContext(), CGRectMake(0, 0, size.width, size.height),
  	                   cgImage);
@@ -2746,7 +3099,7 @@ index 44048ef..d07806f 100644
  	UIImage *viewImage = UIGraphicsGetImageFromCurrentImageContext();
  	UIGraphicsEndImageContext();
  	CGImageRelease(cgImage);
-@@ -485,6 +773,192 @@ out_free:
+@@ -485,6 +823,192 @@ out_free:
  	return _name;
  }
  
@@ -2939,7 +3292,7 @@ index 44048ef..d07806f 100644
  @end
  
  #pragma mark -
-@@ -588,6 +1062,7 @@ out_free:
+@@ -588,6 +1112,7 @@ out_free:
  
  - (void)sessionBitmapContextWillChange
  {
@@ -2972,10 +3325,10 @@ index 1ef6d90..4f30bf8 100644
  "My Computers" = "My Computers";
  
 diff --git a/client/iOS/Views/RDPSessionView.h b/client/iOS/Views/RDPSessionView.h
-index 722bccc..b3cb524 100644
+index 722bccc..d6b66cc 100644
 --- a/client/iOS/Views/RDPSessionView.h
 +++ b/client/iOS/Views/RDPSessionView.h
-@@ -11,22 +11,27 @@
+@@ -11,22 +11,30 @@
  #import <UIKit/UIKit.h>
  #import "RDPSession.h"
  
@@ -3008,10 +3361,13 @@ index 722bccc..b3cb524 100644
 +- (void)pauseDisplay;
 +- (void)resumeDisplay;
 +- (NSString *)renderStatistics;
++// for the comparison
++@property(nonatomic, readonly) BOOL canDrawPictures;
++- (PictureCosts)comparisonCosts;
  
  @end
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 71f36d9..ca418ad 100644
+index 71f36d9..da32bc8 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
 @@ -9,12 +9,13 @@
@@ -3029,7 +3385,7 @@ index 71f36d9..ca418ad 100644
  #import <Metal/Metal.h>
  #import <QuartzCore/CAMetalLayer.h>
  
-@@ -34,21 +35,40 @@
+@@ -34,21 +35,41 @@
  	id<MTLDevice> _metalDevice;
  	id<MTLCommandQueue> _commandQueue;
  	id<MTLRenderPipelineState> _pipelineState;
@@ -3053,6 +3409,7 @@ index 71f36d9..ca418ad 100644
 +	NSUInteger _coalesced;
 +	NSUInteger _presented;
 +	NSUInteger _pictures;
++	PictureCosts _costs; // only used on the main thread
 +	double _lastPresentMS;
 +	double _sampleTime;
 +	ScrollPrediction _prediction;
@@ -3074,7 +3431,7 @@ index 71f36d9..ca418ad 100644
  @end
  
  @implementation RDPSessionDisplayLinkTarget
-@@ -83,6 +103,7 @@
+@@ -83,6 +104,7 @@
  - (void)setSession:(RDPSession *)session
  {
  	_session = session;
@@ -3082,7 +3439,7 @@ index 71f36d9..ca418ad 100644
  	[self configureDesktopTexture];
  	[self setNeedsDisplayInRemoteRect:[self bounds]];
  }
-@@ -99,65 +120,92 @@
+@@ -99,65 +121,92 @@
  	_session = nil;
  	_pendingDirtyRect = CGRectNull;
  	_hasPendingDirtyRect = NO;
@@ -3130,11 +3487,7 @@ index 71f36d9..ca418ad 100644
 +		_fingers[i] = nil;
  	}
 +}
- 
--	_cursorHotspot = [cursor hotspot];
--	[_cursorImageView setImage:[cursor image]];
--	[_cursorImageView setHidden:NO];
--	[self updateRemoteCursorFrame];
++
 +- (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSString *)phase
 +{
 +	if (![_session nativeTouchAvailable])
@@ -3146,7 +3499,11 @@ index 71f36d9..ca418ad 100644
 +	{
 +		if (touch.type != UITouchTypeDirect)
 +			continue;
-+
+ 
+-	_cursorHotspot = [cursor hotspot];
+-	[_cursorImageView setImage:[cursor image]];
+-	[_cursorImageView setHidden:NO];
+-	[self updateRemoteCursorFrame];
 +		BOOL down = [phase isEqualToString:@"down"];
 +		NSUInteger i = 0;
 +		while (i < 2 && _fingers[i] != (down ? nil : touch))
@@ -3212,7 +3569,7 @@ index 71f36d9..ca418ad 100644
  }
  
  - (void)configureMetal
-@@ -191,6 +239,90 @@
+@@ -191,6 +240,90 @@
  	     "  constexpr sampler textureSampler(address::clamp_to_edge, filter::linear);\n"
  	     "  float4 color = desktop.sample(textureSampler, in.texCoord);\n"
  	     "  return float4(color.rgb, 1.0);\n"
@@ -3303,7 +3660,7 @@ index 71f36d9..ca418ad 100644
  	     "}\n";
  
  	NSError *error = nil;
-@@ -211,6 +343,13 @@
+@@ -211,6 +344,13 @@
  	[descriptor setFragmentFunction:fragmentFunction];
  	[[descriptor colorAttachments][0] setPixelFormat:MTLPixelFormatBGRA8Unorm];
  	_pipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -3317,7 +3674,7 @@ index 71f36d9..ca418ad 100644
  	[vertexFunction release];
  	[fragmentFunction release];
  	[library release];
-@@ -221,16 +360,74 @@
+@@ -221,16 +361,84 @@
  		return;
  	}
  
@@ -3386,6 +3743,16 @@ index 71f36d9..ca418ad 100644
 +	                     shown.height * scale];
 +}
 +
++- (BOOL)canDrawPictures
++{
++	return _picturePipeline != nil;
++}
++
++- (PictureCosts)comparisonCosts
++{
++	return _costs;
++}
++
  - (void)configureDesktopTexture
  {
 +	_generation++;
@@ -3393,7 +3760,7 @@ index 71f36d9..ca418ad 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  
-@@ -248,16 +445,20 @@
+@@ -248,16 +456,20 @@
  	                                                       width:width
  	                                                      height:height
  	                                                   mipmapped:NO];
@@ -3415,7 +3782,7 @@ index 71f36d9..ca418ad 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  }
-@@ -272,14 +473,40 @@
+@@ -272,14 +484,40 @@
  	if (CGRectIsNull(rect) || CGRectIsEmpty(rect))
  		return;
  
@@ -3457,7 +3824,7 @@ index 71f36d9..ca418ad 100644
  		[_displayLink setPaused:NO];
  }
  
-@@ -289,27 +516,94 @@
+@@ -289,27 +527,94 @@
  	[self scheduleRender];
  }
  
@@ -3484,9 +3851,7 @@ index 71f36d9..ca418ad 100644
 +		if (status == kCVReturnSuccess && planes[i])
 +			textures[i] = CVMetalTextureGetTexture(planes[i]);
 +	}
- 
--	_drawableSize = drawableSize;
--	[metalLayer setDrawableSize:drawableSize];
++
 +	// Only small arguments may be passed without a buffer.
 +	const size_t length = picture->count * sizeof(RECTANGLE_16);
 +	id<MTLBuffer> rects = nil;
@@ -3494,10 +3859,7 @@ index 71f36d9..ca418ad 100644
 +		rects = [[_metalDevice newBufferWithBytes:picture->rects
 +		                                   length:length
 +		                                  options:MTLResourceStorageModeShared] autorelease];
- 
--	if (_desktopTexture)
--		[self setNeedsDisplayInRemoteRect:CGRectMake(0, 0, [_desktopTexture width],
--		                                             [_desktopTexture height])];
++
 +	id<MTLRenderCommandEncoder> encoder = nil;
 +	if (textures[0] && textures[1] && (rects || length <= 4096))
 +	{
@@ -3514,7 +3876,9 @@ index 71f36d9..ca418ad 100644
 +				CFRelease(planes[i]);
 +		return NO;
 +	}
-+
+ 
+-	_drawableSize = drawableSize;
+-	[metalLayer setDrawableSize:drawableSize];
 +	const float target[4] = { (float)picture->origin.x, (float)picture->origin.y,
 +		                      (float)[_desktopTexture width], (float)[_desktopTexture height] };
 +	[encoder setRenderPipelineState:_picturePipeline];
@@ -3531,7 +3895,10 @@ index 71f36d9..ca418ad 100644
 +	            vertexCount:4
 +	          instanceCount:picture->count];
 +	[encoder endEncoding];
-+
+ 
+-	if (_desktopTexture)
+-		[self setNeedsDisplayInRemoteRect:CGRectMake(0, 0, [_desktopTexture width],
+-		                                             [_desktopTexture height])];
 +	// The decoder must not reuse the memory before the GPU has read it.
 +	CVMetalTextureRef luma = planes[0];
 +	CVMetalTextureRef chroma = planes[1];
@@ -3565,7 +3932,7 @@ index 71f36d9..ca418ad 100644
  	{
  		[_displayLink setPaused:YES];
  		return;
-@@ -323,29 +617,52 @@
+@@ -323,29 +628,55 @@
  		return;
  	}
  
@@ -3602,9 +3969,12 @@ index 71f36d9..ca418ad 100644
 +		_retryCount++;
  		return;
  	}
++	const double began = CACurrentMediaTime();
++	const NSUInteger pictures = _pictures;
 +	// Take the picture before reading the framebuffer: it replaces what is out of date there.
 +	CGRect dirtyRect = _hasPendingDirtyRect ? _pendingDirtyRect : CGRectZero;
 +	RDPSessionPicture picture = [_session copyPictureInRect:dirtyRect undrawn:YES];
++	const double decoded = [_session comparisonTakeDecoded];
 +	if (_hasPendingDirtyRect)
 +	{
 +		NSUInteger x = (NSUInteger)CGRectGetMinX(dirtyRect);
@@ -3638,7 +4008,7 @@ index 71f36d9..ca418ad 100644
  
  	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
  	[[pass colorAttachments][0] setTexture:[drawable texture]];
-@@ -353,17 +670,57 @@
+@@ -353,17 +684,74 @@
  	[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
  	[[pass colorAttachments][0] setClearColor:MTLClearColorMake(0.0, 0.0, 0.0, 1.0)];
  
@@ -3676,12 +4046,19 @@ index 71f36d9..ca418ad 100644
 +	        {
 +		        self->_lastPresentMS = (shown - submitted) * 1000;
 +		        self->_presented++;
++		        if (decoded > 0)
++		        {
++			        self->_costs.presented++;
++			        self->_costs.visible += shown - decoded;
++		        }
 +	        }
 +	    });
 +	}];
 +	[commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
 +	    BOOL failed = !encoded || buffer.status == MTLCommandBufferStatusError;
++	    const double gpu = buffer.GPUEndTime - buffer.GPUStartTime;
 +	    dispatch_async(dispatch_get_main_queue(), ^{
++	        self->_costs.gpu += gpu;
 +	        if (generation != self->_generation)
 +		        return;
 +	        self->_gpuBusy = NO;
@@ -3696,13 +4073,22 @@ index 71f36d9..ca418ad 100644
 +	if (encoded)
 +		[commandBuffer presentDrawable:drawable];
  	[commandBuffer commit];
--
+ 
 -	if (!_hasPendingDirtyRect)
 -		[_displayLink setPaused:YES];
++	const double ended = CACurrentMediaTime();
++	_costs.renders++;
++	_costs.direct += _pictures - pictures;
++	_costs.main += ended - began;
++	if (decoded > 0)
++	{
++		_costs.timed++;
++		_costs.committed += ended - decoded;
++	}
  }
  
  static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
-@@ -497,9 +854,14 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+@@ -497,9 +885,14 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
  	[_displayLinkTarget release];
  	[_desktopTexture release];
  	[_pipelineState release];
@@ -3915,10 +4301,10 @@ index 4970407..67e03ef 100644
    INSTALL_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make install_sw
  )
 diff --git a/client/iOS/iFreeRDP.plist.in b/client/iOS/iFreeRDP.plist.in
-index 582576a..7323574 100644
+index 582576a..697f1de 100644
 --- a/client/iOS/iFreeRDP.plist.in
 +++ b/client/iOS/iFreeRDP.plist.in
-@@ -2,6 +2,8 @@
+@@ -2,10 +2,12 @@
  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
  <plist version="1.0">
  <dict>
@@ -3927,6 +4313,11 @@ index 582576a..7323574 100644
  	<key>CFBundleDevelopmentRegion</key>
  	<string>English</string>
  	<key>CFBundleDisplayName</key>
+-	<string>@PROJECT_NAME@</string>
++	<string>iFreeRDP Test</string>
+ 	<key>CFBundleExecutable</key>
+ 	<string>@PROJECT_NAME@</string>
+ 	<key>CFBundleIconFiles</key>
 @@ -68,6 +70,10 @@
  		<string>UIInterfaceOrientationLandscapeLeft</string>
  		<string>UIInterfaceOrientationLandscapeRight</string>
@@ -5491,7 +5882,7 @@ index e77139a..850dff4 100644
  		goto fail;
  	return ctx;
 diff --git a/libfreerdp/gdi/gfx.c b/libfreerdp/gdi/gfx.c
-index e15e19e..12afa68 100644
+index e15e19e..c85f92a 100644
 --- a/libfreerdp/gdi/gfx.c
 +++ b/libfreerdp/gdi/gfx.c
 @@ -56,6 +56,10 @@ static void gdi_report_decode(RdpgfxClientContext* context, UINT32 codecId, UINT
@@ -5505,7 +5896,7 @@ index e15e19e..12afa68 100644
  #endif
  	if (valid)
  		IFCALL(context->DecodeResult, context, WINPR_ASSERTING_INT_CAST(UINT16, codecId), &result,
-@@ -133,6 +137,151 @@ static BOOL gdi_surface_invalidate_rect(gdiGfxSurface* surface, const RECTANGLE_
+@@ -133,6 +137,154 @@ static BOOL gdi_surface_invalidate_rect(gdiGfxSurface* surface, const RECTANGLE_
  	return region16_union_rect(region, region, &extents);
  }
  
@@ -5646,8 +6037,11 @@ index e15e19e..12afa68 100644
 +
 +	if (result->status != FREERDP_DECODE_PICTURE)
 +		return;
++	const BOOL pending = !region16_is_empty(&surface->pictureRegion);
 +	if (gdi_surface_show_picture(context, surface, meta))
 +		return;
++	if (!pending) /* nothing but this picture, do not convert it twice */
++		region16_clear(&surface->pictureRegion);
 +	gdi_surface_settle(context, surface);
 +	if (!gdi_surface_convert_picture(surface, meta->regionRects, meta->numRegionRects))
 +		WLog_WARN(TAG, "failed to convert the picture, ignoring update.");
@@ -5657,7 +6051,7 @@ index e15e19e..12afa68 100644
  WINPR_ATTR_NODISCARD
  static DWORD gfx_align_scanline(DWORD widthInBytes, DWORD alignment)
  {
-@@ -176,6 +325,9 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
+@@ -176,6 +328,9 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
  
  	WLog_DBG(TAG, "new size: %" PRIu32 "x%" PRIu32, DesktopWidth, DesktopHeight);
  
@@ -5667,7 +6061,7 @@ index e15e19e..12afa68 100644
  	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, DesktopWidth))
  		goto fail;
  	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, DesktopHeight))
-@@ -212,6 +364,7 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
+@@ -212,6 +367,7 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
  
  		memset(surface->data, 0xFF, (size_t)surface->scanline * surface->height);
  		region16_clear(&surface->invalidRegion);
@@ -5675,7 +6069,7 @@ index e15e19e..12afa68 100644
  	}
  
  	free(pSurfaceIds);
-@@ -345,6 +498,21 @@ fail:
+@@ -345,6 +501,21 @@ fail:
  	return rc;
  }
  
@@ -5697,7 +6091,7 @@ index e15e19e..12afa68 100644
  WINPR_ATTR_NODISCARD
  static UINT gdi_WindowUpdate(RdpgfxClientContext* context, gdiGfxSurface* surface)
  {
-@@ -554,6 +722,13 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -554,6 +725,13 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
  			return ERROR_NOT_ENOUGH_MEMORY;
  		}
  
@@ -5711,7 +6105,7 @@ index e15e19e..12afa68 100644
  		if (!freerdp_av1_context_reset(surface->av1, surface->width, surface->height))
  			return ERROR_INTERNAL_ERROR;
  	}
-@@ -571,7 +746,12 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -571,7 +749,12 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
  
  	meta = &(bs->meta);
  	const UINT64 startNS = winpr_GetTickCount64NS();
@@ -5725,7 +6119,7 @@ index e15e19e..12afa68 100644
  	                            surface->scanline, surface->width, surface->height,
  	                            meta->regionRects, meta->numRegionRects);
  
-@@ -583,10 +763,22 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -583,10 +766,22 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
  		return CHANNEL_RC_OK;
  	}
  
@@ -5750,7 +6144,7 @@ index e15e19e..12afa68 100644
  	}
  
  	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
-@@ -904,6 +1096,10 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -904,6 +1099,10 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
  		                                                               FreeRDP_SoftwareGdi) == 0))
  			return ERROR_INTERNAL_ERROR;
  
@@ -5761,7 +6155,7 @@ index e15e19e..12afa68 100644
  		if (!h264_context_reset(surface->h264, surface->width, surface->height))
  			return ERROR_INTERNAL_ERROR;
  	}
-@@ -921,9 +1117,11 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -921,9 +1120,11 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
  
  	meta = &(bs->meta);
  	const UINT64 startNS = winpr_GetTickCount64NS();
@@ -5776,7 +6170,7 @@ index e15e19e..12afa68 100644
  
  	gdi_report_decode(context, cmd->codecId, startNS, surface);
  
-@@ -933,10 +1131,20 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -933,10 +1134,20 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
  		return CHANNEL_RC_OK;
  	}
  
@@ -5799,7 +6193,7 @@ index e15e19e..12afa68 100644
  	}
  
  	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
-@@ -991,6 +1199,10 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -991,6 +1202,10 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
  		                                         gdi->context->settings, FreeRDP_SoftwareGdi) == 0))
  			return ERROR_INTERNAL_ERROR;
  
@@ -5810,7 +6204,7 @@ index e15e19e..12afa68 100644
  		if (!freerdp_hevc_context_reset(surface->hevc, surface->width, surface->height))
  			return ERROR_INTERNAL_ERROR;
  	}
-@@ -1023,9 +1235,16 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -1023,9 +1238,16 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
  		return ERROR_INTERNAL_ERROR;
  
  	const RDPGFX_H264_METABLOCK* meta = &(bs->meta);
@@ -5829,7 +6223,7 @@ index e15e19e..12afa68 100644
  
  	if (rc < 0)
  	{
-@@ -1033,10 +1252,20 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -1033,10 +1255,20 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
  		return CHANNEL_RC_OK;
  	}
  
@@ -5852,7 +6246,7 @@ index e15e19e..12afa68 100644
  	}
  
  	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
-@@ -1489,6 +1718,23 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
+@@ -1489,6 +1721,23 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
  	dump_cmd(cmd, gdi->frameId);
  #endif
  
@@ -5876,7 +6270,7 @@ index e15e19e..12afa68 100644
  	switch (codecId)
  	{
  		case RDPGFX_CODECID_UNCOMPRESSED:
-@@ -1671,6 +1917,7 @@ static UINT gdi_CreateSurface(RdpgfxClientContext* context,
+@@ -1671,6 +1920,7 @@ static UINT gdi_CreateSurface(RdpgfxClientContext* context,
  	for (UINT64 y = 0; y < surface->height; y++)
  		memset(&surface->data[surface->scanline * y], 0xFF, surface->scanline);
  	region16_init(&surface->invalidRegion);
@@ -5884,7 +6278,7 @@ index e15e19e..12afa68 100644
  
  	WINPR_ASSERT(context->SetSurfaceData);
  	rc = context->SetSurfaceData(context, surface->surfaceId, (void*)surface);
-@@ -1703,6 +1950,8 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
+@@ -1703,6 +1953,8 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
  			rc = IFCALLRESULT(CHANNEL_RC_OK, context->UnmapWindowForSurface, context,
  			                  surface->windowId);
  
@@ -5893,7 +6287,7 @@ index e15e19e..12afa68 100644
  #ifdef WITH_GFX_H264
  		h264_context_free(surface->h264);
  #if defined(WITH_GFX_AZURE)
-@@ -1716,6 +1965,7 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
+@@ -1716,6 +1968,7 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
  		freerdp_av2_context_free(surface->av2);
  #endif
  		region16_uninit(&surface->invalidRegion);
@@ -5901,7 +6295,7 @@ index e15e19e..12afa68 100644
  		codecs = surface->codecs;
  		winpr_aligned_free(surface->data);
  		free(surface);
-@@ -1778,6 +2028,8 @@ static UINT gdi_SolidFill(RdpgfxClientContext* context, const RDPGFX_SOLID_FILL_
+@@ -1778,6 +2031,8 @@ static UINT gdi_SolidFill(RdpgfxClientContext* context, const RDPGFX_SOLID_FILL_
  	if (!surface)
  		goto fail;
  
@@ -5910,7 +6304,7 @@ index e15e19e..12afa68 100644
  	{
  		const BYTE b = solidFill->fillPixel.B;
  		const BYTE g = solidFill->fillPixel.G;
-@@ -1854,6 +2106,9 @@ static UINT gdi_SurfaceToSurface(RdpgfxClientContext* context,
+@@ -1854,6 +2109,9 @@ static UINT gdi_SurfaceToSurface(RdpgfxClientContext* context,
  	if (!surfaceSrc || !surfaceDst)
  		goto fail;
  
@@ -5920,7 +6314,7 @@ index e15e19e..12afa68 100644
  	if (!is_rect_valid(rectSrc, surfaceSrc->width, surfaceSrc->height))
  		goto fail;
  
-@@ -1956,6 +2211,8 @@ static UINT gdi_SurfaceToCache(RdpgfxClientContext* context,
+@@ -1956,6 +2214,8 @@ static UINT gdi_SurfaceToCache(RdpgfxClientContext* context,
  	if (!surface)
  		goto fail;
  
@@ -5929,7 +6323,7 @@ index e15e19e..12afa68 100644
  	if (!is_rect_valid(rect, surface->width, surface->height))
  		goto fail;
  
-@@ -1988,7 +2245,10 @@ fail:
+@@ -1988,7 +2248,10 @@ fail:
  	if (rc != CHANNEL_RC_OK)
  		gdi_GfxCacheEntryFree(cacheEntry);
  	LeaveCriticalSection(&context->mux);
@@ -5941,7 +6335,7 @@ index e15e19e..12afa68 100644
  }
  
  /**
-@@ -2017,6 +2277,8 @@ static UINT gdi_CacheToSurface(RdpgfxClientContext* context,
+@@ -2017,6 +2280,8 @@ static UINT gdi_CacheToSurface(RdpgfxClientContext* context,
  	if (!surface || !cacheEntry)
  		goto fail;
  
@@ -5950,7 +6344,7 @@ index e15e19e..12afa68 100644
  	for (UINT16 index = 0; index < cacheToSurface->destPtsCount; index++)
  	{
  		const RDPGFX_POINT16* destPt = &cacheToSurface->destPts[index];
-@@ -2229,6 +2491,7 @@ static UINT gdi_MapSurfaceToOutput(RdpgfxClientContext* context,
+@@ -2229,6 +2494,7 @@ static UINT gdi_MapSurfaceToOutput(RdpgfxClientContext* context,
  		goto fail;
  	}
  
@@ -5958,7 +6352,7 @@ index e15e19e..12afa68 100644
  	surface->outputMapped = TRUE;
  	surface->outputOriginX = surfaceToOutput->outputOriginX;
  	surface->outputOriginY = surfaceToOutput->outputOriginY;
-@@ -2262,6 +2525,7 @@ gdi_MapSurfaceToScaledOutput(RdpgfxClientContext* context,
+@@ -2262,6 +2528,7 @@ gdi_MapSurfaceToScaledOutput(RdpgfxClientContext* context,
  		goto fail;
  	}
  
