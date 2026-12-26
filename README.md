@@ -25,11 +25,13 @@ A matching `gnome-remote-desktop` (the patch is in [`server/`](server/README.md)
 
 When something on the computer moves the pointer, the server sends the new position. The app can not move the pointer of iPadOS, so the remote pointer continues from its own place, up to twice as fast or half as fast as the trackpad until both are at the same place again.
 
+On iPadOS 18 and later, the app also asks the system to show each move one screen refresh earlier. It only does so while the pointer moves, because this takes more power. Pictures of the desktop are shown as before.
+
 While a window is dragged, it follows the pointer with the delay of the connection.
 
 When the RDPEI channel opens, direct finger contacts go to the remote OS. Try one-finger scrolling and two-finger pinch in a touch-aware application. Three-finger tap is reserved for showing and hiding the session menu. Stats shows `RDPEI` for an open channel or `Mouse` for the original gesture fallback. This indicator does not confirm that an application recognizes a particular gesture.
 
-To roll back, install an older build over the current one: V6.4 is commit `901f2f0`, V6.1 is commit `4f328cb`, V5.2 is commit `34cc00f`, V4 is `d07ae90`, V2 is commit `2e8e9de`, the first native-touch build is `771d57a`.
+To roll back, install an older build over the current one: V6.5 is commit `d41e106`, V6.4 is commit `901f2f0`, V6.1 is commit `4f328cb`, V5.2 is commit `34cc00f`, V4 is `d07ae90`, V2 is commit `2e8e9de`, the first native-touch build is `771d57a`.
 
 ## Key Features & Customizations
 
@@ -44,7 +46,7 @@ To roll back, install an older build over the current one: V6.4 is commit `901f2
 2. **Native iPad Pro `2752×2064` Retina Resolution & 120Hz ProMotion**:
    - Preserves the stock `iFreeRDP` UI, trackpad/mouse, hardware/on-screen keyboard, and bidirectional clipboard (`CLIPRDR`, including Split View / Stage Manager pasteboard observer).
    - Copies text and images (PNG, JPEG) in both directions. Images from the iPad are scaled down to at most 6 megapixels and 3 MB.
-   - One **session menu** button holds the keyboard, statistics and disconnect buttons. Drag it to any place along the edges of the screen; it stays there. It has the same glass look as the keyboard bar. Disconnecting takes a second tap to confirm.
+   - One **session menu** button holds the keyboard, statistics and disconnect buttons. Drag it to any place along the edges of the screen; it stays there. It has the same glass look as the keyboard bar and the window that is shown while connecting. Disconnecting takes a second tap to confirm.
    - Supports full `2752×2064` native Retina resolution both automatically (`Automatic` + dynamic `/disp` resize on rotation) and via explicit `2752x2064` / `2732x2048` / `2420x1668` / `2388x1668` presets.
    - Enables `60–120Hz` ProMotion `CADisplayLink` frame delivery.
    - **Instant Scrolling (Beta)**, off by default in the advanced bookmark settings, moves scrolled content before the picture from the server arrives and corrects it afterwards. It needs a server that reports how far the content moved.
