@@ -3690,21 +3690,22 @@ index 5768b57..ba9af6b 100644
  {
  	if ([[self delegate] respondsToSelector:@selector(modifiersChangedForKeyboard:)])
 diff --git a/client/iOS/Models/RDPSession.h b/client/iOS/Models/RDPSession.h
-index f49df81..ffb012c 100644
+index f49df81..622bc39 100644
 --- a/client/iOS/Models/RDPSession.h
 +++ b/client/iOS/Models/RDPSession.h
-@@ -10,8 +10,10 @@
+@@ -10,8 +10,11 @@
  
  #import <Foundation/Foundation.h>
  #import <UIKit/UIKit.h>
 +#import <CoreVideo/CoreVideo.h>
++#import "TSXTypes.h"
  
  #include <freerdp/freerdp.h>
 +#include <freerdp/codec/region.h>
  
  // forward declaration
  @class RDPSession;
-@@ -23,9 +25,25 @@
+@@ -23,9 +26,25 @@
  extern NSString *TSXSessionDidDisconnectNotification;
  extern NSString *TSXSessionDidFailToConnectNotification;
  
@@ -3730,7 +3731,7 @@ index f49df81..ffb012c 100644
  - (void)session:(RDPSession *)session didFailToConnect:(int)reason;
  - (void)sessionWillConnect:(RDPSession *)session;
  - (void)sessionDidConnect:(RDPSession *)session;
-@@ -33,21 +51,25 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -33,21 +52,25 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  - (void)sessionDidDisconnect:(RDPSession *)session;
  - (void)sessionWillReconnect:(RDPSession *)session;
  - (void)sessionDidReconnect:(RDPSession *)session;
@@ -3756,7 +3757,7 @@ index f49df81..ffb012c 100644
  
  @end
  
-@@ -69,6 +91,19 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -69,6 +92,19 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  
  	// flag if the session is suspended
  	BOOL _suspended;
@@ -3776,7 +3777,7 @@ index f49df81..ffb012c 100644
  
  	// flag that specifies whether the RDP toolbar is visible
  	BOOL _toolbar_visible;
-@@ -78,7 +113,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -78,7 +114,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  @property(readonly) ComputerBookmark *bookmark;
  @property(assign) id<RDPSessionDelegate> delegate;
  @property(assign) BOOL toolbarVisible;
@@ -3787,7 +3788,16 @@ index f49df81..ffb012c 100644
  @property(readonly) NSCondition *uiRequestCompleted;
  
  // initialize a new session with the given bookmark
-@@ -103,15 +141,31 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -92,6 +131,8 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ // disconnect session
+ - (void)disconnect;
+ 
++- (TSXConnectionState)connectionState;
++
+ // suspends the session
+ - (void)suspend;
+ 
+@@ -103,15 +144,31 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  
  // send input event to the server
  - (void)sendInputEvent:(NSDictionary *)event;
@@ -3822,7 +3832,7 @@ index f49df81..ffb012c 100644
  
  // handle cursor updated event
  - (void)setRemoteCursor:(RDPCursor *)cursor;
-@@ -119,8 +173,9 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -119,8 +176,9 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  - (void)hideRemoteCursor;
  - (void)setDefaultRemoteCursor;
  
@@ -3833,7 +3843,7 @@ index f49df81..ffb012c 100644
  
  // get a small session screenshot
  - (UIImage *)getScreenshotWithSize:(CGSize)size;
-@@ -131,4 +186,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -131,4 +189,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  // returns the session's name (usually the label of the bookmark the session was created with)
  - (NSString *)sessionName;
  
