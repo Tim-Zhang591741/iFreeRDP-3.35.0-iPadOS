@@ -385,7 +385,714 @@ index 62f6d5f..4457d00 100644
 +	ret;
 +                                        // -- End function
  }
-diff --git a/b/src/channel-pdu-tracker.c b/b/src/channel-pdu-tracker.c
+diff --git a/data/grd-cuda-motion-utils_50.ptx b/data/grd-cuda-motion-utils_50.ptx
+new file mode 100644
+index 0000000..a465f2f
+--- /dev/null
++++ b/data/grd-cuda-motion-utils_50.ptx
+@@ -0,0 +1,701 @@
++//
++// Copyright (C) 2026 iFreeRDP contributors
++//
++// This program is free software; you can redistribute it and/or
++// modify it under the terms of the GNU General Public License as
++// published by the Free Software Foundation; either version 2 of the
++// License, or (at your option) any later version.
++//
++// Compares 8 bit images for the motion search, see grd-rdp-motion-cuda.c. Each
++// kernel is launched with one thread for every value of its result. The stride of
++// an image is its width, a multiple of 16. Behind an image, 4 bytes can be read.
++//
++
++.version 7.0
++.target sm_50
++.address_size 64
++
++//
++// result[block] = cost without motion | detail / 2 << 16
++//
++// Compare to get_block_cost () and get_detail () in test/motion-reference.c
++//
++.visible .entry scan_blocks (
++	.param .u64 current,
++	.param .u64 last,
++	.param .u64 result,
++	.param .u32 width,
++	.param .u32 n_blocks
++)
++{
++	.reg .u64 %current, %last, %result, %a, %b, %d, %stride, %step, %offset;
++	.reg .u32 %i, %n, %t, %width, %n_blocks, %cols, %col, %x, %y, %words;
++	.reg .u32 %row, %word, %cost, %sum, %p, %q, %p2, %q2, %across, %down, %next, %detail;
++	.reg .pred %done;
++
++	ld.param.u32 %width, [width];
++	ld.param.u32 %n_blocks, [n_blocks];
++	mov.u32 %i, %ctaid.x;
++	mov.u32 %n, %ntid.x;
++	mov.u32 %t, %tid.x;
++	mad.lo.u32 %i, %i, %n, %t;
++	setp.ge.u32 %done, %i, %n_blocks;
++	@%done ret;
++
++	ld.param.u64 %current, [current];
++	ld.param.u64 %last, [last];
++	ld.param.u64 %result, [result];
++	cvta.to.global.u64 %current, %current;
++	cvta.to.global.u64 %last, %last;
++	cvta.to.global.u64 %result, %result;
++	cvt.u64.u32 %stride, %width;
++	add.u32 %cols, %width, 31;
++	shr.u32 %cols, %cols, 5;
++	div.u32 %y, %i, %cols;
++	mul.lo.u32 %col, %y, %cols;
++	sub.u32 %x, %i, %col;
++	shl.b32 %x, %x, 5;
++	shl.b32 %y, %y, 5;
++	sub.u32 %words, %width, %x;
++	shr.u32 %words, %words, 2;
++	min.u32 %words, %words, 8;
++
++	mul.wide.u32 %offset, %y, %width;
++	cvt.u64.u32 %a, %x;
++	add.u64 %offset, %offset, %a;
++	add.u64 %a, %current, %offset;
++	add.u64 %b, %last, %offset;
++	shl.b32 %row, %words, 2;
++	shl.b64 %step, %stride, 1;
++	cvt.u64.u32 %d, %row;
++	sub.u64 %step, %step, %d;
++
++	mov.u32 %cost, 0;
++	mov.u32 %row, 0;
++cost_row:
++	mov.u32 %word, 0;
++cost_word:
++	ld.global.u32 %p, [%a];
++	ld.global.u32 %q, [%b];
++	ld.global.u32 %p2, [%a+4];
++	ld.global.u32 %q2, [%b+4];
++	mov.u32 %sum, 0;
++	vabsdiff4.u32.u32.u32.add %sum, %p, %q, %sum;
++	vabsdiff4.u32.u32.u32.add %sum, %p2, %q2, %sum;
++	min.u32 %sum, %sum, 64;
++	add.u32 %cost, %cost, %sum;
++	add.u64 %a, %a, 8;
++	add.u64 %b, %b, 8;
++	add.u32 %word, %word, 2;
++	setp.lt.u32 %done, %word, %words;
++	@%done bra cost_word;
++	add.u64 %a, %a, %step;
++	add.u64 %b, %b, %step;
++	add.u32 %row, %row, 1;
++	setp.lt.u32 %done, %row, 16;
++	@%done bra cost_row;
++
++	mov.u32 %detail, 0;
++	setp.eq.u32 %done, %cost, 0;
++	@%done bra store;
++	setp.lt.u32 %done, %words, 8;
++	@%done bra store;
++
++	// The middle rows, compared to one pixel to the right and three rows below
++	shl.b64 %d, %stride, 3;
++	add.u64 %a, %current, %offset;
++	add.u64 %a, %a, %d;
++	mul.lo.u64 %d, %stride, 3;
++	add.u64 %b, %a, %d;
++	mov.u32 %across, 0;
++	mov.u32 %down, 0;
++	mov.u32 %row, 0;
++detail_row:
++	mov.u32 %word, 0;
++	ld.global.u32 %p, [%a];
++detail_word:
++	ld.global.u32 %next, [%a+4];
++	ld.global.u32 %q, [%b];
++	shf.r.wrap.b32 %q2, %p, %next, 8;
++	vabsdiff4.u32.u32.u32.add %across, %p, %q2, %across;
++	vabsdiff4.u32.u32.u32.add %down, %p, %q, %down;
++	mov.u32 %p, %next;
++	add.u64 %a, %a, 4;
++	add.u64 %b, %b, 4;
++	add.u32 %word, %word, 1;
++	setp.lt.u32 %done, %word, 8;
++	@%done bra detail_word;
++	add.u64 %a, %a, %step;
++	add.u64 %b, %b, %step;
++	add.u32 %row, %row, 1;
++	setp.lt.u32 %done, %row, 8;
++	@%done bra detail_row;
++	min.u32 %detail, %across, %down;
++
++store:
++	shl.b32 %detail, %detail, 16;
++	or.b32 %cost, %cost, %detail;
++	mul.wide.u32 %d, %i, 4;
++	add.u64 %d, %result, %d;
++	st.global.u32 [%d], %cost;
++	ret;
++}
++
++//
++// SAD of 32x16 pixels at (x, y) of the current image and the same place of the
++// last one, moved by (mv_x, mv_y). UINT32_MAX if this is outside.
++//
++.func (.reg .u32 %sad) get_probe_sad (
++	.reg .u64 %current,
++	.reg .u64 %last,
++	.reg .u32 %width,
++	.reg .u32 %height,
++	.reg .s32 %x,
++	.reg .s32 %y,
++	.reg .s32 %mv_x,
++	.reg .s32 %mv_y
++)
++{
++	.reg .u64 %a, %b, %offset, %stride;
++	.reg .s32 %to_x, %to_y, %max;
++	.reg .u32 %shift, %row, %word, %p, %q, %next;
++	.reg .pred %out;
++
++	mov.u32 %sad, -1;
++	add.s32 %to_x, %x, %mv_x;
++	add.s32 %to_y, %y, %mv_y;
++	setp.lt.s32 %out, %to_x, 0;
++	@%out ret;
++	setp.lt.s32 %out, %to_y, 0;
++	@%out ret;
++	sub.s32 %max, %width, 32;
++	setp.gt.s32 %out, %to_x, %max;
++	@%out ret;
++	sub.s32 %max, %height, 16;
++	setp.gt.s32 %out, %to_y, %max;
++	@%out ret;
++
++	cvt.u64.u32 %stride, %width;
++	sub.u64 %stride, %stride, 32;
++	mul.wide.u32 %offset, %y, %width;
++	add.u64 %a, %current, %offset;
++	cvt.u64.u32 %offset, %x;
++	add.u64 %a, %a, %offset;
++	mul.wide.u32 %offset, %to_y, %width;
++	add.u64 %b, %last, %offset;
++	and.b32 %shift, %to_x, 3;
++	sub.s32 %to_x, %to_x, %shift;
++	shl.b32 %shift, %shift, 3;
++	cvt.u64.u32 %offset, %to_x;
++	add.u64 %b, %b, %offset;
++
++	mov.u32 %sad, 0;
++	mov.u32 %row, 0;
++sad_row:
++	mov.u32 %word, 0;
++	ld.global.u32 %q, [%b];
++sad_word:
++	ld.global.u32 %p, [%a];
++	ld.global.u32 %next, [%b+4];
++	shf.r.wrap.b32 %q, %q, %next, %shift;
++	vabsdiff4.u32.u32.u32.add %sad, %p, %q, %sad;
++	mov.u32 %q, %next;
++	add.u64 %a, %a, 4;
++	add.u64 %b, %b, 4;
++	add.u32 %word, %word, 1;
++	setp.lt.u32 %out, %word, 8;
++	@%out bra sad_word;
++	add.u64 %a, %a, %stride;
++	add.u64 %b, %b, %stride;
++	add.u32 %row, %row, 1;
++	setp.lt.u32 %out, %row, 16;
++	@%out bra sad_row;
++	ret;
++}
++
++//
++// result[probe * n_vectors + i] = SAD of the probe and the i-th vector, at most
++// UINT16_MAX. The first vectors are the given ones. The others are
++// (first_x, first_y), (first_x + step_x, first_y + step_y) and so on.
++//
++.visible .entry compare_probes (
++	.param .u64 current,
++	.param .u64 last,
++	.param .u64 result,
++	.param .u32 width,
++	.param .u32 height,
++	.param .align 4 .b8 probes[480],
++	.param .u32 n_probes,
++	.param .align 4 .b8 given[64],
++	.param .u32 n_given,
++	.param .u32 n_vectors,
++	.param .s32 first_x,
++	.param .s32 first_y,
++	.param .s32 step_x,
++	.param .s32 step_y
++)
++{
++	.reg .u64 %current, %last, %result, %address, %d;
++	.reg .u32 %width, %height, %i, %n, %t, %n_probes, %n_vectors, %n_given, %probe, %vector, %sad;
++	.reg .s32 %x, %y, %mv_x, %mv_y, %first, %step, %k;
++	.reg .pred %done;
++
++	ld.param.u32 %n_probes, [n_probes];
++	ld.param.u32 %n_vectors, [n_vectors];
++	mov.u32 %i, %ctaid.x;
++	mov.u32 %n, %ntid.x;
++	mov.u32 %t, %tid.x;
++	mad.lo.u32 %i, %i, %n, %t;
++	mul.lo.u32 %n, %n_probes, %n_vectors;
++	setp.ge.u32 %done, %i, %n;
++	@%done ret;
++
++	ld.param.u64 %current, [current];
++	ld.param.u64 %last, [last];
++	ld.param.u64 %result, [result];
++	cvta.to.global.u64 %current, %current;
++	cvta.to.global.u64 %last, %last;
++	cvta.to.global.u64 %result, %result;
++	ld.param.u32 %width, [width];
++	ld.param.u32 %height, [height];
++	ld.param.u32 %n_given, [n_given];
++
++	div.u32 %probe, %i, %n_vectors;
++	mul.lo.u32 %vector, %probe, %n_vectors;
++	sub.u32 %vector, %i, %vector;
++	mul.wide.u32 %d, %probe, 12;
++	mov.u64 %address, probes;
++	add.u64 %address, %address, %d;
++	ld.param.s32 %x, [%address];
++	ld.param.s32 %y, [%address+4];
++
++	setp.lt.u32 %done, %vector, %n_given;
++	@%done bra is_given;
++	sub.s32 %k, %vector, %n_given;
++	ld.param.s32 %first, [first_x];
++	ld.param.s32 %step, [step_x];
++	mad.lo.s32 %mv_x, %k, %step, %first;
++	ld.param.s32 %first, [first_y];
++	ld.param.s32 %step, [step_y];
++	mad.lo.s32 %mv_y, %k, %step, %first;
++	bra compare;
++is_given:
++	mul.wide.u32 %d, %vector, 4;
++	mov.u64 %address, given;
++	add.u64 %address, %address, %d;
++	ld.param.s16 %mv_x, [%address];
++	ld.param.s16 %mv_y, [%address+2];
++compare:
++	call (%sad), get_probe_sad, (%current, %last, %width, %height, %x, %y, %mv_x, %mv_y);
++	min.u32 %sad, %sad, 65535;
++	mul.wide.u32 %d, %i, 2;
++	add.u64 %d, %result, %d;
++	st.global.u16 [%d], %sad;
++	ret;
++}
++
++//
++// result[probe * 16 + i] = the i-th 4 pixels of the 5th and then the 13th row
++//
++.visible .entry copy_probe_rows (
++	.param .u64 current,
++	.param .u64 result,
++	.param .u32 width,
++	.param .align 4 .b8 probes[480],
++	.param .u32 n_probes
++)
++{
++	.reg .u64 %current, %result, %address, %d;
++	.reg .u32 %width, %i, %n, %t, %n_probes, %probe, %word, %x, %y, %p;
++	.reg .pred %done;
++
++	ld.param.u32 %n_probes, [n_probes];
++	mov.u32 %i, %ctaid.x;
++	mov.u32 %n, %ntid.x;
++	mov.u32 %t, %tid.x;
++	mad.lo.u32 %i, %i, %n, %t;
++	shl.b32 %n, %n_probes, 4;
++	setp.ge.u32 %done, %i, %n;
++	@%done ret;
++
++	ld.param.u64 %current, [current];
++	ld.param.u64 %result, [result];
++	cvta.to.global.u64 %current, %current;
++	cvta.to.global.u64 %result, %result;
++	ld.param.u32 %width, [width];
++	shr.u32 %probe, %i, 4;
++	mul.wide.u32 %d, %probe, 12;
++	mov.u64 %address, probes;
++	add.u64 %address, %address, %d;
++	ld.param.u32 %x, [%address];
++	ld.param.u32 %y, [%address+4];
++	and.b32 %word, %i, 7;
++	shl.b32 %word, %word, 2;
++	add.u32 %x, %x, %word;
++	and.b32 %word, %i, 8;
++	add.u32 %y, %y, %word;
++	add.u32 %y, %y, 4;
++	mul.wide.u32 %d, %y, %width;
++	add.u64 %current, %current, %d;
++	cvt.u64.u32 %d, %x;
++	add.u64 %current, %current, %d;
++	ld.global.u32 %p, [%current];
++	mul.wide.u32 %d, %i, 4;
++	add.u64 %d, %result, %d;
++	st.global.u32 [%d], %p;
++	ret;
++}
++
++//
++// Looks for the first place, with the closest rows first, where all of the marks
++// have the same brightness, and the probe and n_needed of all probes match.
++// result = its number, unchanged if there is none. Threads are the places.
++//
++.visible .entry search_area (
++	.param .u64 current,
++	.param .u64 last,
++	.param .u64 result,
++	.param .u32 width,
++	.param .u32 height,
++	.param .align 4 .b8 probes[480],
++	.param .u32 n_probes,
++	.param .u32 probe,
++	.param .u32 n_needed,
++	.param .align 4 .b8 marks[48],
++	.param .s32 min_x,
++	.param .u32 n_columns,
++	.param .s32 center_y,
++	.param .u32 n_rows
++)
++{
++	.reg .u64 %current, %last, %result, %address, %d, %row, %pixel;
++	.reg .u32 %width, %height, %i, %n, %t, %n_columns, %n_rows, %n_probes, %n_needed, %probe;
++	.reg .u32 %line, %column, %odd, %half, %found, %p, %value, %sad, %k;
++	.reg .s32 %x, %y, %from_x, %from_y, %mv_x, %mv_y, %max, %mark, %other_x, %other_y;
++	.reg .u32 %matched;
++	.reg .pred %done;
++
++	ld.param.u32 %n_columns, [n_columns];
++	ld.param.u32 %n_rows, [n_rows];
++	mov.u32 %i, %ctaid.x;
++	mov.u32 %n, %ntid.x;
++	mov.u32 %t, %tid.x;
++	mad.lo.u32 %i, %i, %n, %t;
++	mul.lo.u32 %n, %n_columns, %n_rows;
++	setp.ge.u32 %done, %i, %n;
++	@%done ret;
++
++	ld.param.u64 %result, [result];
++	cvta.to.global.u64 %result, %result;
++	ld.volatile.global.u32 %found, [%result];
++	setp.ge.u32 %done, %i, %found;
++	@%done ret;
++
++	ld.param.u32 %width, [width];
++	ld.param.u32 %height, [height];
++	div.u32 %line, %i, %n_columns;
++	mul.lo.u32 %column, %line, %n_columns;
++	sub.u32 %column, %i, %column;
++	ld.param.s32 %x, [min_x];
++	add.s32 %x, %x, %column;
++
++	// 0, -1, 1, -2, 2 and so on
++	ld.param.s32 %y, [center_y];
++	add.u32 %half, %line, 1;
++	shr.u32 %half, %half, 1;
++	and.b32 %odd, %line, 1;
++	setp.eq.u32 %done, %odd, 1;
++	@%done neg.s32 %half, %half;
++	add.s32 %y, %y, %half;
++	setp.lt.s32 %done, %y, 0;
++	@%done ret;
++	sub.s32 %max, %height, 16;
++	setp.gt.s32 %done, %y, %max;
++	@%done ret;
++
++	ld.param.u64 %last, [last];
++	cvta.to.global.u64 %last, %last;
++	mul.wide.u32 %d, %y, %width;
++	add.u64 %row, %last, %d;
++	cvt.u64.u32 %d, %x;
++	add.u64 %row, %row, %d;
++
++	// Six marks, each with the row, the column and the brightness
++	mov.u64 %address, marks;
++	mov.u32 %k, 0;
++next_mark:
++	ld.param.u32 %mark, [%address];
++	mul.wide.u32 %d, %mark, %width;
++	add.u64 %pixel, %row, %d;
++	ld.param.u16 %mark, [%address+4];
++	cvt.u64.u32 %d, %mark;
++	add.u64 %pixel, %pixel, %d;
++	ld.param.u16 %value, [%address+6];
++	ld.global.u8 %p, [%pixel];
++	setp.ne.u32 %done, %p, %value;
++	@%done ret;
++	add.u64 %address, %address, 8;
++	add.u32 %k, %k, 1;
++	setp.lt.u32 %done, %k, 6;
++	@%done bra next_mark;
++
++	ld.param.u64 %current, [current];
++	cvta.to.global.u64 %current, %current;
++	ld.param.u32 %probe, [probe];
++	mul.wide.u32 %d, %probe, 12;
++	mov.u64 %address, probes;
++	add.u64 %d, %address, %d;
++	ld.param.s32 %from_x, [%d];
++	ld.param.s32 %from_y, [%d+4];
++	ld.param.u32 %matched, [%d+8];
++	sub.s32 %mv_x, %x, %from_x;
++	sub.s32 %mv_y, %y, %from_y;
++	call (%sad), get_probe_sad, (%current, %last, %width, %height, %from_x, %from_y, %mv_x, %mv_y);
++	setp.ge.u32 %done, %sad, %matched;
++	@%done ret;
++
++	ld.param.u32 %n_probes, [n_probes];
++	ld.param.u32 %n_needed, [n_needed];
++	mov.u32 %k, 0;
++next_probe:
++	setp.eq.u32 %done, %n_needed, 0;
++	@%done bra is_found;
++	setp.ge.u32 %done, %k, %n_probes;
++	@%done ret;
++	ld.param.s32 %other_x, [%address];
++	ld.param.s32 %other_y, [%address+4];
++	ld.param.u32 %matched, [%address+8];
++	call (%sad), get_probe_sad, (%current, %last, %width, %height, %other_x, %other_y, %mv_x, %mv_y);
++	setp.lt.u32 %done, %sad, %matched;
++	@%done sub.u32 %n_needed, %n_needed, 1;
++	add.u64 %address, %address, 12;
++	add.u32 %k, %k, 1;
++	bra next_probe;
++is_found:
++	atom.global.min.u32 %found, [%result], %i;
++	ret;
++}
++
++//
++// result[vector * n_blocks + block] = cost of the block with the vector, or
++// UINT16_MAX if this is outside. Without a change, there is no result.
++//
++.visible .entry get_costs (
++	.param .u64 current,
++	.param .u64 last,
++	.param .u64 blocks,
++	.param .u64 result,
++	.param .u32 width,
++	.param .u32 height,
++	.param .u32 n_blocks,
++	.param .align 4 .b8 vectors[64],
++	.param .u32 n_vectors
++)
++{
++	.reg .u64 %current, %last, %result, %blocks, %address, %a, %b, %d, %step, %offset;
++	.reg .u32 %width, %height, %i, %n, %t, %n_blocks, %n_vectors, %vector, %block, %cols, %col, %x, %y;
++	.reg .u32 %words, %row, %word, %shift, %cost, %sum, %p, %q, %p2, %q2, %next, %bytes;
++	.reg .s32 %mv_x, %mv_y, %to_x, %to_y, %max;
++	.reg .pred %done;
++
++	ld.param.u32 %n_blocks, [n_blocks];
++	ld.param.u32 %n_vectors, [n_vectors];
++	mov.u32 %i, %ctaid.x;
++	mov.u32 %n, %ntid.x;
++	mov.u32 %t, %tid.x;
++	mad.lo.u32 %i, %i, %n, %t;
++	mul.lo.u32 %n, %n_blocks, %n_vectors;
++	setp.ge.u32 %done, %i, %n;
++	@%done ret;
++
++	div.u32 %vector, %i, %n_blocks;
++	mul.lo.u32 %block, %vector, %n_blocks;
++	sub.u32 %block, %i, %block;
++	ld.param.u64 %blocks, [blocks];
++	cvta.to.global.u64 %blocks, %blocks;
++	mul.wide.u32 %d, %block, 4;
++	add.u64 %d, %blocks, %d;
++	ld.global.u16 %cost, [%d];
++	setp.eq.u32 %done, %cost, 0;
++	@%done ret;
++
++	ld.param.u32 %width, [width];
++	ld.param.u32 %height, [height];
++	add.u32 %cols, %width, 31;
++	shr.u32 %cols, %cols, 5;
++	div.u32 %y, %block, %cols;
++	mul.lo.u32 %col, %y, %cols;
++	sub.u32 %x, %block, %col;
++	shl.b32 %x, %x, 5;
++	shl.b32 %y, %y, 5;
++	sub.u32 %words, %width, %x;
++	shr.u32 %words, %words, 2;
++	min.u32 %words, %words, 8;
++	shl.b32 %bytes, %words, 2;
++
++	mul.wide.u32 %d, %vector, 4;
++	mov.u64 %address, vectors;
++	add.u64 %address, %address, %d;
++	ld.param.s16 %mv_x, [%address];
++	ld.param.s16 %mv_y, [%address+2];
++	add.s32 %to_x, %x, %mv_x;
++	add.s32 %to_y, %y, %mv_y;
++	mov.u32 %cost, 65535;
++	setp.lt.s32 %done, %to_x, 0;
++	@%done bra store_cost;
++	setp.lt.s32 %done, %to_y, 0;
++	@%done bra store_cost;
++	sub.s32 %max, %width, %bytes;
++	setp.gt.s32 %done, %to_x, %max;
++	@%done bra store_cost;
++	sub.s32 %max, %height, 32;
++	setp.gt.s32 %done, %to_y, %max;
++	@%done bra store_cost;
++
++	ld.param.u64 %current, [current];
++	ld.param.u64 %last, [last];
++	cvta.to.global.u64 %current, %current;
++	cvta.to.global.u64 %last, %last;
++	mul.wide.u32 %offset, %y, %width;
++	add.u64 %a, %current, %offset;
++	cvt.u64.u32 %offset, %x;
++	add.u64 %a, %a, %offset;
++	mul.wide.u32 %offset, %to_y, %width;
++	add.u64 %b, %last, %offset;
++	and.b32 %shift, %to_x, 3;
++	sub.s32 %to_x, %to_x, %shift;
++	shl.b32 %shift, %shift, 3;
++	cvt.u64.u32 %offset, %to_x;
++	add.u64 %b, %b, %offset;
++	mul.wide.u32 %step, %width, 2;
++	cvt.u64.u32 %d, %bytes;
++	sub.u64 %step, %step, %d;
++
++	mov.u32 %cost, 0;
++	mov.u32 %row, 0;
++costs_row:
++	mov.u32 %word, 0;
++	ld.global.u32 %q, [%b];
++costs_word:
++	ld.global.u32 %p, [%a];
++	ld.global.u32 %p2, [%a+4];
++	ld.global.u32 %q2, [%b+4];
++	ld.global.u32 %next, [%b+8];
++	shf.r.wrap.b32 %q, %q, %q2, %shift;
++	shf.r.wrap.b32 %q2, %q2, %next, %shift;
++	mov.u32 %sum, 0;
++	vabsdiff4.u32.u32.u32.add %sum, %p, %q, %sum;
++	vabsdiff4.u32.u32.u32.add %sum, %p2, %q2, %sum;
++	min.u32 %sum, %sum, 64;
++	add.u32 %cost, %cost, %sum;
++	mov.u32 %q, %next;
++	add.u64 %a, %a, 8;
++	add.u64 %b, %b, 8;
++	add.u32 %word, %word, 2;
++	setp.lt.u32 %done, %word, %words;
++	@%done bra costs_word;
++	add.u64 %a, %a, %step;
++	add.u64 %b, %b, %step;
++	add.u32 %row, %row, 1;
++	setp.lt.u32 %done, %row, 16;
++	@%done bra costs_row;
++
++store_cost:
++	ld.param.u64 %result, [result];
++	cvta.to.global.u64 %result, %result;
++	mul.wide.u32 %d, %i, 2;
++	add.u64 %d, %result, %d;
++	st.global.u16 [%d], %cost;
++	ret;
++}
++
++//
++// Adds the number of blocks that differ to result[picture]. Every eighth row is
++// sufficient to tell pictures apart.
++//
++.visible .entry count_changed_blocks (
++	.param .u64 current,
++	.param .u64 result,
++	.param .u32 width,
++	.param .u32 n_blocks,
++	.param .align 8 .b8 pictures[48],
++	.param .u32 n_pictures
++)
++{
++	.reg .u64 %current, %result, %address, %a, %b, %d, %offset, %step;
++	.reg .u32 %width, %i, %n, %t, %n_blocks, %n_pictures, %picture, %block, %cols, %col, %x, %y;
++	.reg .u32 %words, %bytes, %row, %word, %p, %q, %differs;
++	.reg .pred %done;
++
++	ld.param.u32 %n_blocks, [n_blocks];
++	ld.param.u32 %n_pictures, [n_pictures];
++	mov.u32 %i, %ctaid.x;
++	mov.u32 %n, %ntid.x;
++	mov.u32 %t, %tid.x;
++	mad.lo.u32 %i, %i, %n, %t;
++	mul.lo.u32 %n, %n_blocks, %n_pictures;
++	setp.ge.u32 %done, %i, %n;
++	@%done ret;
++
++	div.u32 %picture, %i, %n_blocks;
++	mul.lo.u32 %block, %picture, %n_blocks;
++	sub.u32 %block, %i, %block;
++	ld.param.u32 %width, [width];
++	add.u32 %cols, %width, 31;
++	shr.u32 %cols, %cols, 5;
++	div.u32 %y, %block, %cols;
++	mul.lo.u32 %col, %y, %cols;
++	sub.u32 %x, %block, %col;
++	shl.b32 %x, %x, 5;
++	shl.b32 %y, %y, 5;
++	add.u32 %y, %y, 3;
++	sub.u32 %words, %width, %x;
++	shr.u32 %words, %words, 2;
++	min.u32 %words, %words, 8;
++	shl.b32 %bytes, %words, 2;
++
++	mul.wide.u32 %d, %picture, 8;
++	mov.u64 %address, pictures;
++	add.u64 %address, %address, %d;
++	ld.param.u64 %b, [%address];
++	ld.param.u64 %a, [current];
++	cvta.to.global.u64 %a, %a;
++	cvta.to.global.u64 %b, %b;
++	mul.wide.u32 %offset, %y, %width;
++	cvt.u64.u32 %d, %x;
++	add.u64 %offset, %offset, %d;
++	add.u64 %a, %a, %offset;
++	add.u64 %b, %b, %offset;
++	mul.wide.u32 %step, %width, 8;
++	cvt.u64.u32 %d, %bytes;
++	sub.u64 %step, %step, %d;
++
++	mov.u32 %differs, 0;
++	mov.u32 %row, 0;
++count_row:
++	mov.u32 %word, 0;
++count_word:
++	ld.global.u32 %p, [%a];
++	ld.global.u32 %q, [%b];
++	xor.b32 %p, %p, %q;
++	or.b32 %differs, %differs, %p;
++	add.u64 %a, %a, 4;
++	add.u64 %b, %b, 4;
++	add.u32 %word, %word, 1;
++	setp.lt.u32 %done, %word, %words;
++	@%done bra count_word;
++	add.u64 %a, %a, %step;
++	add.u64 %b, %b, %step;
++	add.u32 %row, %row, 1;
++	setp.lt.u32 %done, %row, 4;
++	@%done bra count_row;
++
++	setp.eq.u32 %done, %differs, 0;
++	@%done ret;
++	ld.param.u64 %result, [result];
++	cvta.to.global.u64 %result, %result;
++	mul.wide.u32 %d, %picture, 4;
++	add.u64 %d, %result, %d;
++	atom.global.add.u32 %p, [%d], 1;
++	ret;
++}
+diff --git a/src/channel-pdu-tracker.c b/src/channel-pdu-tracker.c
 new file mode 100644
 index 0000000..d004934
 --- /dev/null
@@ -1220,13 +1927,14 @@ index 08cd7b7..3b80edb 100644
                            GrdEglThreadCallback  callback,
                            gpointer              user_data,
 diff --git a/src/grd-hwaccel-nvidia.c b/src/grd-hwaccel-nvidia.c
-index 46a4d7a..29deca3 100644
+index 46a4d7a..062d1ed 100644
 --- a/src/grd-hwaccel-nvidia.c
 +++ b/src/grd-hwaccel-nvidia.c
-@@ -24,13 +24,28 @@
+@@ -24,13 +24,29 @@
  #include <ffnvcodec/dynlink_loader.h>
  
  #include "grd-egl-thread.h"
++#include "grd-rdp-motion-cuda.h"
 +#include "grd-rdp-picture-memory.h"
  #include "grd-utils.h"
  
@@ -1252,7 +1960,7 @@ index 46a4d7a..29deca3 100644
  typedef CUresult CUDAAPI tcuGraphicsResourceGetMappedPointer_v2 (CUdeviceptr        *dev_ptr,
                                                                   size_t             *size,
                                                                   CUgraphicsResource  resource);
-@@ -55,14 +70,42 @@ typedef struct _NvEncEncodeSession
+@@ -55,14 +71,39 @@ typedef struct _NvEncEncodeSession
    GrdHwAccelNvidia *hwaccel_nvidia;
  
    void *encoder;
@@ -1284,10 +1992,7 @@ index 46a4d7a..29deca3 100644
 +  GrdRdpMotionVector *motion_vectors;
 +  NVENC_EXTERNAL_ME_HINT *motion_hints;
 +  NVENC_EXTERNAL_ME_SB_HINT *superblock_hints;
-+  /* The brightness of the current and the last frame, in host memory */
-+  uint8_t *luma[2];
-+  uint32_t current_luma;
-+  gboolean has_last_luma;
++  GrdRdpMotionCuda *motion_cuda;
 +
 +  gboolean has_memory;
 +  GrdRdpPictureMemory memory;
@@ -1295,12 +2000,16 @@ index 46a4d7a..29deca3 100644
  } NvEncEncodeSession;
  
  struct _GrdHwAccelNvidia
-@@ -90,8 +133,13 @@ struct _GrdHwAccelNvidia
+@@ -90,8 +131,17 @@ struct _GrdHwAccelNvidia
  
    CUmodule cu_module_avc_utils;
    CUfunction cu_bgrx_to_yuv420;
 +  /* NULL, if the module is without it */
 +  CUfunction cu_bgrx_to_yuv420_10bit;
++
++  /* NULL, if it is not usable */
++  CUmodule cu_module_motion_utils;
++  GrdRdpMotionCudaKernels motion_kernels;
  
    GHashTable *encode_sessions;
 +  /* Newest first, see release_encode_session () */
@@ -1309,7 +2018,7 @@ index 46a4d7a..29deca3 100644
  
    uint32_t next_encode_session_id;
  };
-@@ -112,8 +160,10 @@ nvenc_encode_session_new (GrdHwAccelNvidia *hwaccel_nvidia,
+@@ -112,8 +162,10 @@ nvenc_encode_session_new (GrdHwAccelNvidia *hwaccel_nvidia,
  
    encode_session = g_new0 (NvEncEncodeSession, 1);
    encode_session->hwaccel_nvidia = hwaccel_nvidia;
@@ -1320,19 +2029,15 @@ index 46a4d7a..29deca3 100644
  
    return encode_session;
  }
-@@ -151,9 +201,63 @@ nvenc_encode_session_free (NvEncEncodeSession *encode_session)
+@@ -151,9 +203,59 @@ nvenc_encode_session_free (NvEncEncodeSession *encode_session)
        nvenc_api->nvEncDestroyEncoder (encode_session->encoder);
      }
  
-+  g_clear_pointer (&encode_session->luma[0],
-+                   hwaccel_nvidia->cuda_funcs->cuMemFreeHost);
-+  g_clear_pointer (&encode_session->luma[1],
-+                   hwaccel_nvidia->cuda_funcs->cuMemFreeHost);
++  g_clear_pointer (&encode_session->motion_cuda, grd_rdp_motion_cuda_free);
 +  g_free (encode_session->motion_vectors);
 +  g_free (encode_session->superblock_hints);
 +  g_free (encode_session->motion_hints);
 +  g_free (encode_session->memory_vectors);
-+  grd_rdp_picture_memory_clear (&encode_session->memory);
 +
    g_free (encode_session);
  }
@@ -1384,7 +2089,7 @@ index 46a4d7a..29deca3 100644
  void
  grd_hwaccel_nvidia_get_cuda_functions (GrdHwAccelNvidia *hwaccel_nvidia,
                                         gpointer         *cuda_funcs)
-@@ -367,21 +471,281 @@ get_last_nvenc_error_string (GrdHwAccelNvidia *hwaccel_nvidia,
+@@ -367,21 +469,273 @@ get_last_nvenc_error_string (GrdHwAccelNvidia *hwaccel_nvidia,
    return nvenc_api->nvEncGetLastErrorString (encoder);
  }
  
@@ -1554,23 +2259,15 @@ index 46a4d7a..29deca3 100644
 +  uint32_t width = encode_session->encode_width;
 +  uint32_t height = encode_session->encode_height;
 +  uint32_t n_vectors;
-+  uint32_t i;
 +
-+  for (i = 0; i < G_N_ELEMENTS (encode_session->luma); ++i)
-+    {
-+      CUresult cu_result;
++  if (!hwaccel_nvidia->cu_module_motion_utils)
++    return FALSE;
 +
-+      cu_result =
-+        hwaccel_nvidia->cuda_funcs->cuMemHostAlloc ((void **) &encode_session->luma[i],
-+                                                    width * height, 0);
-+      if (cu_result != CUDA_SUCCESS)
-+        {
-+          g_warning ("[HWAccel.CUDA] Failed to allocate host memory: %s",
-+                     get_cuda_error_string (hwaccel_nvidia, cu_result));
-+          encode_session->luma[i] = NULL;
-+          return FALSE;
-+        }
-+    }
++  encode_session->motion_cuda =
++    grd_rdp_motion_cuda_new (hwaccel_nvidia->cuda_funcs,
++                             &hwaccel_nvidia->motion_kernels, width, height);
++  if (!encode_session->motion_cuda)
++    return FALSE;
 +
 +  n_vectors = grd_get_aligned_size (width, GRD_RDP_MOTION_BLOCK_SIZE) /
 +              GRD_RDP_MOTION_BLOCK_SIZE *
@@ -1674,7 +2371,7 @@ index 46a4d7a..29deca3 100644
  
    *aligned_width = grd_get_aligned_size (surface_width, 16);
    *aligned_height = grd_get_aligned_size (surface_height, 64);
-@@ -403,8 +767,13 @@ grd_hwaccel_nvidia_create_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
+@@ -403,8 +757,13 @@ grd_hwaccel_nvidia_create_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
        return FALSE;
      }
  
@@ -1689,7 +2386,7 @@ index 46a4d7a..29deca3 100644
    encode_config.gopLength = NVENC_INFINITE_GOPLENGTH;
    encode_config.frameIntervalP = 1;
    encode_config.frameFieldMode = NV_ENC_PARAMS_FRAME_FIELD_MODE_FRAME;
-@@ -414,20 +783,66 @@ grd_hwaccel_nvidia_create_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
+@@ -414,20 +773,66 @@ grd_hwaccel_nvidia_create_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
    encode_config.rcParams.averageBitRate = 0;
    encode_config.rcParams.maxBitRate = 0;
    encode_config.rcParams.targetQuality = 22;
@@ -1768,7 +2465,7 @@ index 46a4d7a..29deca3 100644
    init_params.encodeWidth = *aligned_width;
    init_params.encodeHeight = *aligned_height;
    init_params.darWidth = surface_width;
-@@ -436,6 +851,11 @@ grd_hwaccel_nvidia_create_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
+@@ -436,6 +841,11 @@ grd_hwaccel_nvidia_create_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
    init_params.frameRateDen = 1;
    init_params.enablePTD = 1;
    init_params.encodeConfig = &encode_config;
@@ -1780,7 +2477,7 @@ index 46a4d7a..29deca3 100644
    if (hwaccel_nvidia->nvenc_api.nvEncInitializeEncoder (
          encode_session->encoder, &init_params) != NV_ENC_SUCCESS)
      {
-@@ -444,6 +864,10 @@ grd_hwaccel_nvidia_create_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
+@@ -444,6 +854,10 @@ grd_hwaccel_nvidia_create_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
        return FALSE;
      }
  
@@ -1791,7 +2488,7 @@ index 46a4d7a..29deca3 100644
    create_bitstream_buffer.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
    if (hwaccel_nvidia->nvenc_api.nvEncCreateBitstreamBuffer (
          encode_session->encoder, &create_bitstream_buffer) != NV_ENC_SUCCESS)
-@@ -454,6 +878,10 @@ grd_hwaccel_nvidia_create_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
+@@ -454,6 +868,10 @@ grd_hwaccel_nvidia_create_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
      }
    encode_session->buffer_out = create_bitstream_buffer.bitstreamBuffer;
  
@@ -1802,13 +2499,10 @@ index 46a4d7a..29deca3 100644
    g_hash_table_insert (hwaccel_nvidia->encode_sessions,
                         GUINT_TO_POINTER (*encode_session_id),
                         g_steal_pointer (&encode_session));
-@@ -461,58 +889,482 @@ grd_hwaccel_nvidia_create_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
+@@ -461,57 +879,491 @@ grd_hwaccel_nvidia_create_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
    return TRUE;
  }
  
--void
--grd_hwaccel_nvidia_free_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
--                                       uint32_t          encode_session_id)
 +static gboolean
 +create_nvenc_session_with_fallback (GrdHwAccelNvidia *hwaccel_nvidia,
 +                                    uint32_t         *encode_session_id,
@@ -1907,23 +2601,20 @@ index 46a4d7a..29deca3 100644
 +                       uint32_t          encode_session_id,
 +                       GrdNvencCodec     codec,
 +                       GrdNvencMotion    motion)
- {
-   NvEncEncodeSession *encode_session = NULL;
++{
++  NvEncEncodeSession *encode_session = NULL;
 +  uint32_t new_session_id;
 +  uint16_t surface_width;
 +  uint16_t surface_height;
 +  uint16_t aligned_width;
 +  uint16_t aligned_height;
 +  uint16_t refresh_rate;
- 
-   if (!g_hash_table_steal_extended (hwaccel_nvidia->encode_sessions,
-                                     GUINT_TO_POINTER (encode_session_id),
-                                     NULL, (gpointer *) &encode_session))
--    g_assert_not_reached ();
++
++  if (!g_hash_table_steal_extended (hwaccel_nvidia->encode_sessions,
++                                    GUINT_TO_POINTER (encode_session_id),
++                                    NULL, (gpointer *) &encode_session))
 +    return FALSE;
- 
--  g_assert (encode_session);
--  nvenc_encode_session_free (encode_session);
++
 +  surface_width = encode_session->surface_width;
 +  surface_height = encode_session->surface_height;
 +  refresh_rate = encode_session->refresh_rate;
@@ -1945,18 +2636,9 @@ index 46a4d7a..29deca3 100644
 +                       GUINT_TO_POINTER (encode_session_id), encode_session);
 +
 +  return TRUE;
- }
- 
- gboolean
--grd_hwaccel_nvidia_avc420_encode_bgrx_frame (GrdHwAccelNvidia *hwaccel_nvidia,
--                                             uint32_t          encode_session_id,
--                                             CUdeviceptr       src_data,
--                                             CUdeviceptr      *main_view_nv12,
--                                             uint16_t          src_width,
--                                             uint16_t          src_height,
--                                             uint16_t          aligned_width,
--                                             uint16_t          aligned_height,
--                                             CUstream          cuda_stream)
++}
++
++gboolean
 +grd_hwaccel_nvidia_set_codec (GrdHwAccelNvidia *hwaccel_nvidia,
 +                              uint32_t          encode_session_id,
 +                              GrdNvencCodec     codec,
@@ -1968,34 +2650,19 @@ index 46a4d7a..29deca3 100644
 +gboolean
 +grd_hwaccel_nvidia_restart_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
 +                                          uint32_t          encode_session_id)
- {
--  CudaFunctions *cuda_funcs = hwaccel_nvidia->cuda_funcs;
-   NvEncEncodeSession *encode_session;
--  NV_ENC_REGISTER_RESOURCE register_res = {0};
--  NV_ENC_MAP_INPUT_RESOURCE map_input_res = {0};
--  NV_ENC_PIC_PARAMS pic_params = {0};
--  unsigned int grid_dim_x, grid_dim_y, grid_dim_z;
--  unsigned int block_dim_x, block_dim_y, block_dim_z;
--  void *args[7];
--  CUresult cu_result;
- 
--  if (!g_hash_table_lookup_extended (hwaccel_nvidia->encode_sessions,
--                                     GUINT_TO_POINTER (encode_session_id),
--                                     NULL, (gpointer *) &encode_session))
++{
++  NvEncEncodeSession *encode_session;
++
 +  encode_session = g_hash_table_lookup (hwaccel_nvidia->encode_sessions,
 +                                        GUINT_TO_POINTER (encode_session_id));
 +  if (!encode_session)
-     return FALSE;
- 
--  g_assert (encode_session->encode_width == aligned_width);
--  g_assert (encode_session->encode_height == aligned_height);
++    return FALSE;
++
 +  return replace_nvenc_session (hwaccel_nvidia, encode_session_id,
 +                                encode_session->codec,
 +                                encode_session->requested_motion);
 +}
- 
--  g_assert (encode_session->mapped_resource == NULL);
--  g_assert (encode_session->registered_resource == NULL);
++
 +gboolean
 +grd_hwaccel_nvidia_set_constant_qp (GrdHwAccelNvidia *hwaccel_nvidia,
 +                                    uint32_t          encode_session_id,
@@ -2006,15 +2673,12 @@ index 46a4d7a..29deca3 100644
 +  NV_ENC_CONFIG encode_config;
 +  NV_ENC_RC_PARAMS *rc_params = &encode_config.rcParams;
 +  uint32_t codec_qp;
- 
--  if (!(*main_view_nv12) &&
--      !grd_hwaccel_nvidia_alloc_mem (hwaccel_nvidia, main_view_nv12,
--                                     aligned_width * (aligned_height + aligned_height / 2)))
++
 +  encode_session = g_hash_table_lookup (hwaccel_nvidia->encode_sessions,
 +                                        GUINT_TO_POINTER (encode_session_id));
 +  if (!encode_session)
-     return FALSE;
- 
++    return FALSE;
++
 +  if (encode_session->constant_qp == qp)
 +    return TRUE;
 +
@@ -2043,28 +2707,52 @@ index 46a4d7a..29deca3 100644
 +  return TRUE;
 +}
 +
-+void
-+grd_hwaccel_nvidia_free_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
-+                                       uint32_t          encode_session_id)
-+{
-+  NvEncEncodeSession *encode_session = NULL;
-+
+ void
+ grd_hwaccel_nvidia_free_nvenc_session (GrdHwAccelNvidia *hwaccel_nvidia,
+                                        uint32_t          encode_session_id)
+ {
+   NvEncEncodeSession *encode_session = NULL;
+ 
 +  /* It is gone already, if replacing the encoder failed */
-+  if (!g_hash_table_steal_extended (hwaccel_nvidia->encode_sessions,
-+                                    GUINT_TO_POINTER (encode_session_id),
-+                                    NULL, (gpointer *) &encode_session))
+   if (!g_hash_table_steal_extended (hwaccel_nvidia->encode_sessions,
+                                     GUINT_TO_POINTER (encode_session_id),
+                                     NULL, (gpointer *) &encode_session))
+-    g_assert_not_reached ();
 +    return;
-+
+ 
+-  g_assert (encode_session);
+-  nvenc_encode_session_free (encode_session);
 +  release_encode_session (hwaccel_nvidia, encode_session);
-+}
-+
+ }
+ 
+-gboolean
+-grd_hwaccel_nvidia_avc420_encode_bgrx_frame (GrdHwAccelNvidia *hwaccel_nvidia,
+-                                             uint32_t          encode_session_id,
+-                                             CUdeviceptr       src_data,
+-                                             CUdeviceptr      *main_view_nv12,
+-                                             uint16_t          src_width,
+-                                             uint16_t          src_height,
+-                                             uint16_t          aligned_width,
+-                                             uint16_t          aligned_height,
+-                                             CUstream          cuda_stream)
 +void
 +grd_hwaccel_nvidia_get_motion_info (GrdHwAccelNvidia   *hwaccel_nvidia,
 +                                    uint32_t            encode_session_id,
 +                                    GrdNvencMotionInfo *motion_info)
-+{
-+  NvEncEncodeSession *encode_session;
-+
+ {
+-  CudaFunctions *cuda_funcs = hwaccel_nvidia->cuda_funcs;
+   NvEncEncodeSession *encode_session;
+-  NV_ENC_REGISTER_RESOURCE register_res = {0};
+-  NV_ENC_MAP_INPUT_RESOURCE map_input_res = {0};
+-  NV_ENC_PIC_PARAMS pic_params = {0};
+-  unsigned int grid_dim_x, grid_dim_y, grid_dim_z;
+-  unsigned int block_dim_x, block_dim_y, block_dim_z;
+-  void *args[7];
+-  CUresult cu_result;
+ 
+-  if (!g_hash_table_lookup_extended (hwaccel_nvidia->encode_sessions,
+-                                     GUINT_TO_POINTER (encode_session_id),
+-                                     NULL, (gpointer *) &encode_session))
 +  encode_session = g_hash_table_lookup (hwaccel_nvidia->encode_sessions,
 +                                        GUINT_TO_POINTER (encode_session_id));
 +  if (encode_session)
@@ -2084,43 +2772,53 @@ index 46a4d7a..29deca3 100644
 + * If most of the frame is new, compares it to the remembered pictures too. The
 + * encoder only uses one of them, when it explains far more than the last frame.
 + */
-+static void
++static gboolean
 +search_memory (NvEncEncodeSession *encode_session)
 +{
 +  GrdNvencMotionInfo *motion_info = &encode_session->motion_info;
 +  GrdRdpPictureMemory *memory = &encode_session->memory;
-+  const uint8_t *luma = encode_session->luma[encode_session->current_luma];
++  GrdRdpMotionCuda *motion_cuda = encode_session->motion_cuda;
 +  uint32_t total_blocks = motion_info->stats.total_blocks;
++  uint32_t n_changed_blocks[GRD_RDP_MAX_REMEMBERED_PICTURES];
 +  GrdRdpMotionSearch motion_search = {};
 +  GrdRdpMotionVector *vectors;
 +  GrdRdpMotionStats stats;
 +  int picture;
 +
 +  if (get_new_blocks (&motion_info->stats) * MIN_NEW_CONTENT < total_blocks)
-+    return;
++    return TRUE;
 +
-+  picture = grd_rdp_picture_memory_find (memory, luma,
-+                                         encode_session->encode_width,
-+                                         encode_session->encode_height,
++  if (!grd_rdp_motion_cuda_compare_pictures (motion_cuda, n_changed_blocks))
+     return FALSE;
+ 
+-  g_assert (encode_session->encode_width == aligned_width);
+-  g_assert (encode_session->encode_height == aligned_height);
++  picture = grd_rdp_picture_memory_find (memory, n_changed_blocks,
 +                                         total_blocks + 1);
 +  if (picture < 0)
-+    return;
++    return TRUE;
 +
-+  grd_rdp_motion_search_run (&motion_search, luma,
-+                             memory->pictures[picture].luma,
-+                             encode_session->encode_width,
-+                             encode_session->encode_height,
-+                             encode_session->memory_vectors, &stats);
++  grd_rdp_motion_cuda_use_picture (motion_cuda, picture);
++  if (!grd_rdp_motion_search_run (&motion_search,
++                                  &grd_rdp_motion_cuda_backend, motion_cuda,
++                                  encode_session->encode_width,
++                                  encode_session->encode_height,
++                                  encode_session->memory_vectors, &stats))
++    return FALSE;
 +  if (get_new_blocks (&stats) * MIN_MEMORY_GAIN >
 +      get_new_blocks (&motion_info->stats))
-+    return;
-+
++    return TRUE;
+ 
+-  g_assert (encode_session->mapped_resource == NULL);
+-  g_assert (encode_session->registered_resource == NULL);
 +  motion_info->stats = stats;
 +  motion_info->used_picture = picture;
 +  encode_session->motion_search = motion_search;
 +  vectors = encode_session->motion_vectors;
 +  encode_session->motion_vectors = encode_session->memory_vectors;
 +  encode_session->memory_vectors = vectors;
++
++  return TRUE;
 +}
 +
 +/* The part of a row or column of blocks, in which the content moved. A few blocks
@@ -2193,8 +2891,11 @@ index 46a4d7a..29deca3 100644
 +  motion_info->moved_width = (right - left) * GRD_RDP_MOTION_BLOCK_SIZE;
 +  motion_info->moved_height = (bottom - top) * GRD_RDP_MOTION_BLOCK_SIZE;
 +}
-+
-+static void
+ 
+-  if (!(*main_view_nv12) &&
+-      !grd_hwaccel_nvidia_alloc_mem (hwaccel_nvidia, main_view_nv12,
+-                                     aligned_width * (aligned_height + aligned_height / 2)))
++static gboolean
 +search_motion (NvEncEncodeSession *encode_session,
 +               gboolean            use_memory)
 +{
@@ -2204,21 +2905,25 @@ index 46a4d7a..29deca3 100644
 +  motion_info->has_hints = encode_session->motion == GRD_NVENC_MOTION_HINTS;
 +
 +  /* Without a last frame, this is a key frame */
-+  if (!encode_session->has_last_luma)
-+    return;
++  if (!grd_rdp_motion_cuda_has_last_frame (encode_session->motion_cuda))
++    return TRUE;
 +
-+  grd_rdp_motion_search_run (&encode_session->motion_search,
-+                             encode_session->luma[encode_session->current_luma],
-+                             encode_session->luma[!encode_session->current_luma],
-+                             encode_session->encode_width,
-+                             encode_session->encode_height,
-+                             encode_session->motion_vectors,
-+                             &motion_info->stats);
-+  if (use_memory && encode_session->has_memory)
-+    search_memory (encode_session);
++  if (!grd_rdp_motion_search_run (&encode_session->motion_search,
++                                  &grd_rdp_motion_cuda_backend,
++                                  encode_session->motion_cuda,
++                                  encode_session->encode_width,
++                                  encode_session->encode_height,
++                                  encode_session->motion_vectors,
++                                  &motion_info->stats))
++    return FALSE;
++  if (use_memory && encode_session->has_memory &&
++      !search_memory (encode_session))
+     return FALSE;
 +  if (motion_info->used_picture < 0)
 +    find_moved_area (encode_session);
 +  motion_info->search_us = g_get_monotonic_time () - start_us;
++
++  return TRUE;
 +}
 +
 +/* AV1 takes the hints for each quarter of a superblock, in quarter pixels */
@@ -2314,10 +3019,9 @@ index 46a4d7a..29deca3 100644
 +  unsigned int block_dim_x, block_dim_y, block_dim_z;
 +  void *args[7];
 +  CUresult cu_result;
-+
+ 
    /* Threads per blocks */
    block_dim_x = 16;
-   block_dim_y = 16;
 @@ -524,7 +1376,7 @@ grd_hwaccel_nvidia_avc420_encode_bgrx_frame (GrdHwAccelNvidia *hwaccel_nvidia,
                 (aligned_height / 2 % block_dim_y ? 1 : 0);
    grid_dim_z = 1;
@@ -2342,7 +3046,7 @@ index 46a4d7a..29deca3 100644
    if (cu_result != CUDA_SUCCESS)
      {
        g_warning ("[HWAccel.CUDA] Failed to launch BGRX_TO_YUV420 kernel: %s",
-@@ -543,6 +1395,76 @@ grd_hwaccel_nvidia_avc420_encode_bgrx_frame (GrdHwAccelNvidia *hwaccel_nvidia,
+@@ -543,6 +1395,66 @@ grd_hwaccel_nvidia_avc420_encode_bgrx_frame (GrdHwAccelNvidia *hwaccel_nvidia,
        return FALSE;
      }
  
@@ -2401,32 +3105,20 @@ index 46a4d7a..29deca3 100644
 +                      aligned_width, aligned_height, cuda_stream))
 +    return FALSE;
 +
-+  if (encode_session->motion != GRD_NVENC_MOTION_OFF)
-+    {
-+      cu_result =
-+        cuda_funcs->cuMemcpyDtoHAsync (encode_session->luma[encode_session->current_luma],
-+                                       *main_view + nv12_offset,
-+                                       aligned_width * aligned_height,
-+                                       cuda_stream);
-+      if (cu_result != CUDA_SUCCESS)
-+        {
-+          g_warning ("[HWAccel.CUDA] Failed to transfer the frame: %s",
-+                     get_cuda_error_string (hwaccel_nvidia, cu_result));
-+          return FALSE;
-+        }
-+    }
++  if (encode_session->motion != GRD_NVENC_MOTION_OFF &&
++      !grd_rdp_motion_cuda_take_frame (encode_session->motion_cuda,
++                                       *main_view + nv12_offset, cuda_stream))
++    return FALSE;
 +
    cu_result = cuda_funcs->cuStreamSynchronize (cuda_stream);
    if (cu_result != CUDA_SUCCESS)
      {
-@@ -551,13 +1473,125 @@ grd_hwaccel_nvidia_avc420_encode_bgrx_frame (GrdHwAccelNvidia *hwaccel_nvidia,
+@@ -551,13 +1463,123 @@ grd_hwaccel_nvidia_avc420_encode_bgrx_frame (GrdHwAccelNvidia *hwaccel_nvidia,
        return FALSE;
      }
  
-+  if (encode_session->motion != GRD_NVENC_MOTION_OFF)
-+    search_motion (encode_session, use_memory);
-+
-+  return TRUE;
++  return encode_session->motion == GRD_NVENC_MOTION_OFF ||
++         search_motion (encode_session, use_memory);
 +}
 +
 +static void
@@ -2470,11 +3162,13 @@ index 46a4d7a..29deca3 100644
 +{
 +  GrdNvencMotionInfo *motion_info = &encode_session->motion_info;
 +  GrdRdpPictureMemory *memory = &encode_session->memory;
-+  const uint8_t *luma = encode_session->luma[encode_session->current_luma];
++  GrdRdpMotionCuda *motion_cuda = encode_session->motion_cuda;
 +  int64_t now_us = g_get_monotonic_time ();
++  uint32_t n_changed_blocks[GRD_RDP_MAX_REMEMBERED_PICTURES];
++  int place;
 +
 +  /* A key frame, the stats are empty then */
-+  if (!encode_session->has_last_luma)
++  if (!grd_rdp_motion_cuda_has_last_frame (motion_cuda))
 +    return;
 +
 +  grd_rdp_picture_memory_note_change (memory, now_us, motion_info->used_picture,
@@ -2488,20 +3182,18 @@ index 46a4d7a..29deca3 100644
 +      return;
 +    }
 +
-+  if (!may_remember)
++  if (!may_remember || !grd_rdp_picture_memory_may_store (memory, now_us) ||
++      !grd_rdp_motion_cuda_compare_pictures (motion_cuda, n_changed_blocks))
 +    return;
 +
-+  motion_info->stored_picture =
-+    grd_rdp_picture_memory_choose_place (memory, now_us, luma,
-+                                         encode_session->encode_width,
-+                                         encode_session->encode_height);
-+  if (motion_info->stored_picture < 0)
++  place = grd_rdp_picture_memory_choose_place (memory, now_us, n_changed_blocks,
++                                               motion_info->stats.total_blocks);
++  if (place < 0 || !grd_rdp_motion_cuda_store_picture (motion_cuda, place))
 +    return;
 +
-+  grd_rdp_picture_memory_store (memory, now_us, motion_info->stored_picture,
-+                                luma, encode_session->encode_width,
-+                                encode_session->encode_height);
-+  remember_picture (encode_session, pic_params, motion_info->stored_picture);
++  grd_rdp_picture_memory_note_stored (memory, now_us, place);
++  motion_info->stored_picture = place;
++  remember_picture (encode_session, pic_params, place);
 +}
 +
 +gboolean
@@ -2548,7 +3240,7 @@ index 46a4d7a..29deca3 100644
    register_res.bufferUsage = NV_ENC_INPUT_IMAGE;
  
    if (hwaccel_nvidia->nvenc_api.nvEncRegisterResource (
-@@ -584,11 +1618,23 @@ grd_hwaccel_nvidia_avc420_encode_bgrx_frame (GrdHwAccelNvidia *hwaccel_nvidia,
+@@ -584,11 +1606,23 @@ grd_hwaccel_nvidia_avc420_encode_bgrx_frame (GrdHwAccelNvidia *hwaccel_nvidia,
    pic_params.version = NV_ENC_PIC_PARAMS_VER;
    pic_params.inputWidth = aligned_width;
    pic_params.inputHeight = aligned_height;
@@ -2573,16 +3265,16 @@ index 46a4d7a..29deca3 100644
  
    if (hwaccel_nvidia->nvenc_api.nvEncEncodePicture (
          encode_session->encoder, &pic_params) != NV_ENC_SUCCESS)
-@@ -604,6 +1650,8 @@ grd_hwaccel_nvidia_avc420_encode_bgrx_frame (GrdHwAccelNvidia *hwaccel_nvidia,
+@@ -604,6 +1638,8 @@ grd_hwaccel_nvidia_avc420_encode_bgrx_frame (GrdHwAccelNvidia *hwaccel_nvidia,
  
    encode_session->mapped_resource = map_input_res.mappedResource;
    encode_session->registered_resource = register_res.registeredResource;
-+  encode_session->current_luma = !encode_session->current_luma;
-+  encode_session->has_last_luma = TRUE;
++  if (encode_session->motion_cuda)
++    grd_rdp_motion_cuda_finish_frame (encode_session->motion_cuda);
  
    return TRUE;
  }
-@@ -612,7 +1660,8 @@ gboolean
+@@ -612,7 +1648,8 @@ gboolean
  grd_hwaccel_nvidia_avc420_retrieve_bitstream (GrdHwAccelNvidia  *hwaccel_nvidia,
                                                uint32_t           encode_session_id,
                                                uint8_t          **bitstream,
@@ -2592,7 +3284,7 @@ index 46a4d7a..29deca3 100644
  {
    NV_ENCODE_API_FUNCTION_LIST *nvenc_api = &hwaccel_nvidia->nvenc_api;
    NvEncEncodeSession *encode_session;
-@@ -638,6 +1687,8 @@ grd_hwaccel_nvidia_avc420_retrieve_bitstream (GrdHwAccelNvidia  *hwaccel_nvidia,
+@@ -638,6 +1675,8 @@ grd_hwaccel_nvidia_avc420_retrieve_bitstream (GrdHwAccelNvidia  *hwaccel_nvidia,
        goto out;
      }
  
@@ -2601,7 +3293,7 @@ index 46a4d7a..29deca3 100644
    if (bitstream_size)
      *bitstream_size = lock_bitstream.bitstreamSizeInBytes;
    if (bitstream)
-@@ -821,6 +1872,56 @@ load_cuda_function (GrdHwAccelNvidia *hwaccel_nvidia,
+@@ -821,6 +1860,56 @@ load_cuda_function (GrdHwAccelNvidia *hwaccel_nvidia,
    return TRUE;
  }
  
@@ -2658,10 +3350,16 @@ index 46a4d7a..29deca3 100644
  GrdHwAccelNvidia *
  grd_hwaccel_nvidia_new (GrdEglThread *egl_thread)
  {
-@@ -968,12 +2069,14 @@ grd_hwaccel_nvidia_new (GrdEglThread *egl_thread)
+@@ -968,12 +2057,20 @@ grd_hwaccel_nvidia_new (GrdEglThread *egl_thread)
                             hwaccel_nvidia->cu_module_dmg_utils, "simplify_damage_array"))
      return NULL;
  
++  if (!grd_rdp_motion_cuda_load_kernels (cuda_funcs,
++                                         &hwaccel_nvidia->cu_module_motion_utils,
++                                         &hwaccel_nvidia->motion_kernels))
++    g_clear_pointer (&hwaccel_nvidia->cu_module_motion_utils,
++                     cuda_funcs->cuModuleUnload);
++
 +  if (load_own_avc_module (hwaccel_nvidia))
 +    return g_steal_pointer (&hwaccel_nvidia);
 +
@@ -2675,6 +3373,15 @@ index 46a4d7a..29deca3 100644
      return NULL;
  
    return g_steal_pointer (&hwaccel_nvidia);
+@@ -984,6 +2081,8 @@ grd_hwaccel_nvidia_dispose (GObject *object)
+ {
+   GrdHwAccelNvidia *hwaccel_nvidia = GRD_HWACCEL_NVIDIA (object);
+ 
++  g_clear_pointer (&hwaccel_nvidia->cu_module_motion_utils,
++                   hwaccel_nvidia->cuda_funcs->cuModuleUnload);
+   g_clear_pointer (&hwaccel_nvidia->cu_module_avc_utils,
+                    hwaccel_nvidia->cuda_funcs->cuModuleUnload);
+   g_clear_pointer (&hwaccel_nvidia->cu_module_dmg_utils,
 diff --git a/src/grd-hwaccel-nvidia.h b/src/grd-hwaccel-nvidia.h
 index 1241b10..c8e132a 100644
 --- a/src/grd-hwaccel-nvidia.h
@@ -3915,7 +4622,7 @@ index f97cb03..7adc2b8 100644
  void grd_rdp_dvc_graphics_pipeline_submit_frame (GrdRdpDvcGraphicsPipeline *graphics_pipeline,
                                                   GrdRdpFrame               *rdp_frame);
  
-diff --git a/b/src/grd-rdp-frame-governor.c b/b/src/grd-rdp-frame-governor.c
+diff --git a/src/grd-rdp-frame-governor.c b/src/grd-rdp-frame-governor.c
 new file mode 100644
 index 0000000..f71a1ed
 --- /dev/null
@@ -4529,7 +5236,7 @@ index 0000000..f71a1ed
 +        }
 +    }
 +}
-diff --git a/b/src/grd-rdp-frame-governor.h b/b/src/grd-rdp-frame-governor.h
+diff --git a/src/grd-rdp-frame-governor.h b/src/grd-rdp-frame-governor.h
 new file mode 100644
 index 0000000..7dc8e81
 --- /dev/null
@@ -5308,12 +6015,693 @@ index 324c50f..7473114 100644
      }
  }
  
-diff --git a/b/src/grd-rdp-motion.c b/b/src/grd-rdp-motion.c
+diff --git a/src/grd-rdp-motion-cuda.c b/src/grd-rdp-motion-cuda.c
 new file mode 100644
-index 0000000..26fc85c
+index 0000000..c0f787f
+--- /dev/null
++++ b/src/grd-rdp-motion-cuda.c
+@@ -0,0 +1,596 @@
++/*
++ * Copyright (C) 2026 iFreeRDP contributors
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ */
++
++#include "config.h"
++
++#include "grd-rdp-motion-cuda.h"
++
++#include <string.h>
++
++#define BLOCK GRD_RDP_MOTION_BLOCK_SIZE
++#define THREADS_PER_GROUP 256
++/* The kernels read whole words, also when a place is not aligned */
++#define READ_AHEAD 4
++
++#define N_VERTICAL (2 * GRD_RDP_MOTION_MAX_Y + 1)
++#define N_HORIZONTAL (2 * GRD_RDP_MOTION_MAX_X + 1)
++#define PROBE_ROWS_SIZE (2 * BLOCK)
++
++static const char ptx_instructions[] = {
++#embed "../data/grd-cuda-motion-utils_50.ptx" suffix (, '\0')
++};
++
++/* The sizes of the parameters in grd-cuda-motion-utils_50.ptx */
++G_STATIC_ASSERT (GRD_RDP_MOTION_MAX_PROBES * sizeof (GrdRdpMotionProbe) == 480);
++G_STATIC_ASSERT (GRD_RDP_MOTION_N_MARKS * sizeof (GrdRdpMotionMark) == 48);
++G_STATIC_ASSERT (GRD_RDP_MAX_REMEMBERED_PICTURES * sizeof (CUdeviceptr) == 48);
++#define MAX_PARAM_VECTORS 16
++G_STATIC_ASSERT (MAX_PARAM_VECTORS * sizeof (GrdRdpMotionVector) == 64);
++G_STATIC_ASSERT (GRD_RDP_MOTION_MAX_CANDIDATES <= MAX_PARAM_VECTORS);
++G_STATIC_ASSERT (GRD_RDP_MOTION_MAX_GIVEN_VECTORS <= MAX_PARAM_VECTORS);
++
++typedef enum
++{
++  RESULT_BLOCKS,
++  RESULT_SADS,
++  RESULT_ROWS,
++  RESULT_PLACE,
++  RESULT_COSTS,
++  RESULT_COUNTS,
++  N_RESULTS,
++} Result;
++
++struct _GrdRdpMotionCuda
++{
++  CudaFunctions *cuda_funcs;
++  GrdRdpMotionCudaKernels kernels;
++  CUstream cuda_stream;
++
++  uint32_t width;
++  uint32_t height;
++  uint32_t n_blocks;
++
++  /* Brightness */
++  CUdeviceptr frames[2];
++  uint32_t current_frame;
++  gboolean has_last_frame;
++  CUdeviceptr pictures[GRD_RDP_MAX_REMEMBERED_PICTURES];
++
++  CUdeviceptr reference;
++  /* What the blocks in host memory were compared with, or 0 */
++  CUdeviceptr scanned_reference;
++
++  CUdeviceptr device_results;
++  uint8_t *host_results;
++  size_t result_offsets[N_RESULTS];
++};
++
++static gboolean
++check_result (GrdRdpMotionCuda *motion_cuda,
++              CUresult          cu_result,
++              const char       *action)
++{
++  const char *error_string = NULL;
++
++  if (cu_result == CUDA_SUCCESS)
++    return TRUE;
++
++  motion_cuda->cuda_funcs->cuGetErrorString (cu_result, &error_string);
++  g_warning ("[HWAccel.CUDA] Failed to %s for the motion search: %s",
++             action, error_string);
++
++  return FALSE;
++}
++
++gboolean
++grd_rdp_motion_cuda_load_kernels (CudaFunctions           *cuda_funcs,
++                                  CUmodule                *module,
++                                  GrdRdpMotionCudaKernels *kernels)
++{
++  const struct
++  {
++    CUfunction *function;
++    const char *name;
++  } functions[] = {
++    { &kernels->scan_blocks, "scan_blocks" },
++    { &kernels->compare_probes, "compare_probes" },
++    { &kernels->copy_probe_rows, "copy_probe_rows" },
++    { &kernels->search_area, "search_area" },
++    { &kernels->get_costs, "get_costs" },
++    { &kernels->count_changed_blocks, "count_changed_blocks" },
++  };
++  size_t i;
++
++  if (cuda_funcs->cuModuleLoadData (module, ptx_instructions) != CUDA_SUCCESS)
++    {
++      g_warning ("[HWAccel.CUDA] Failed to load motion utils module");
++      *module = NULL;
++      return FALSE;
++    }
++
++  for (i = 0; i < G_N_ELEMENTS (functions); ++i)
++    {
++      if (cuda_funcs->cuModuleGetFunction (functions[i].function, *module,
++                                           functions[i].name) != CUDA_SUCCESS)
++        {
++          g_warning ("[HWAccel.CUDA] Failed to get kernel %s", functions[i].name);
++          return FALSE;
++        }
++    }
++
++  return TRUE;
++}
++
++GrdRdpMotionCuda *
++grd_rdp_motion_cuda_new (CudaFunctions                 *cuda_funcs,
++                         const GrdRdpMotionCudaKernels *kernels,
++                         uint32_t                       width,
++                         uint32_t                       height)
++{
++  uint32_t n_blocks = (width + BLOCK - 1) / BLOCK * (height / BLOCK);
++  const size_t result_sizes[N_RESULTS] = {
++    [RESULT_BLOCKS] = n_blocks * sizeof (uint32_t),
++    [RESULT_SADS] = GRD_RDP_MOTION_MAX_PROBES * sizeof (uint16_t) *
++                    (GRD_RDP_MOTION_MAX_GIVEN_VECTORS + MAX (N_VERTICAL, N_HORIZONTAL)),
++    [RESULT_ROWS] = GRD_RDP_MOTION_MAX_PROBES * PROBE_ROWS_SIZE,
++    [RESULT_PLACE] = sizeof (uint32_t),
++    [RESULT_COSTS] = GRD_RDP_MOTION_MAX_CANDIDATES * n_blocks * sizeof (uint16_t),
++    [RESULT_COUNTS] = GRD_RDP_MAX_REMEMBERED_PICTURES * sizeof (uint32_t),
++  };
++  GrdRdpMotionCuda *motion_cuda;
++  size_t size = 0;
++  uint32_t i;
++
++  motion_cuda = g_new0 (GrdRdpMotionCuda, 1);
++  motion_cuda->cuda_funcs = cuda_funcs;
++  motion_cuda->kernels = *kernels;
++  motion_cuda->width = width;
++  motion_cuda->height = height;
++  motion_cuda->n_blocks = n_blocks;
++
++  for (i = 0; i < N_RESULTS; ++i)
++    {
++      motion_cuda->result_offsets[i] = size;
++      size += (result_sizes[i] + 63) / 64 * 64;
++    }
++
++  for (i = 0; i < G_N_ELEMENTS (motion_cuda->frames); ++i)
++    {
++      if (!check_result (motion_cuda,
++                         cuda_funcs->cuMemAlloc (&motion_cuda->frames[i],
++                                                 (size_t) width * height + READ_AHEAD),
++                         "allocate memory"))
++        {
++          grd_rdp_motion_cuda_free (motion_cuda);
++          return NULL;
++        }
++    }
++  if (!check_result (motion_cuda,
++                     cuda_funcs->cuMemAlloc (&motion_cuda->device_results, size),
++                     "allocate memory") ||
++      !check_result (motion_cuda,
++                     cuda_funcs->cuMemHostAlloc ((void **) &motion_cuda->host_results,
++                                                 size, 0),
++                     "allocate host memory"))
++    {
++      grd_rdp_motion_cuda_free (motion_cuda);
++      return NULL;
++    }
++
++  return motion_cuda;
++}
++
++void
++grd_rdp_motion_cuda_free (GrdRdpMotionCuda *motion_cuda)
++{
++  CudaFunctions *cuda_funcs = motion_cuda->cuda_funcs;
++  uint32_t i;
++
++  g_clear_pointer (&motion_cuda->host_results, cuda_funcs->cuMemFreeHost);
++  if (motion_cuda->device_results)
++    cuda_funcs->cuMemFree (motion_cuda->device_results);
++  for (i = 0; i < G_N_ELEMENTS (motion_cuda->pictures); ++i)
++    {
++      if (motion_cuda->pictures[i])
++        cuda_funcs->cuMemFree (motion_cuda->pictures[i]);
++    }
++  for (i = 0; i < G_N_ELEMENTS (motion_cuda->frames); ++i)
++    {
++      if (motion_cuda->frames[i])
++        cuda_funcs->cuMemFree (motion_cuda->frames[i]);
++    }
++
++  g_free (motion_cuda);
++}
++
++static CUdeviceptr
++get_device_result (GrdRdpMotionCuda *motion_cuda,
++                   Result            result)
++{
++  return motion_cuda->device_results + motion_cuda->result_offsets[result];
++}
++
++static void *
++get_host_result (GrdRdpMotionCuda *motion_cuda,
++                 Result            result)
++{
++  return motion_cuda->host_results + motion_cuda->result_offsets[result];
++}
++
++static gboolean
++launch (GrdRdpMotionCuda  *motion_cuda,
++        CUfunction         kernel,
++        uint32_t           n_threads,
++        void             **args)
++{
++  return check_result (
++    motion_cuda,
++    motion_cuda->cuda_funcs->cuLaunchKernel (kernel,
++                                             (n_threads + THREADS_PER_GROUP - 1) /
++                                             THREADS_PER_GROUP, 1, 1,
++                                             THREADS_PER_GROUP, 1, 1,
++                                             0, motion_cuda->cuda_stream,
++                                             args, NULL),
++    "launch a kernel");
++}
++
++static gboolean
++queue_download (GrdRdpMotionCuda *motion_cuda,
++                Result            result,
++                size_t            size)
++{
++  return check_result (
++    motion_cuda,
++    motion_cuda->cuda_funcs->cuMemcpyDtoHAsync (get_host_result (motion_cuda, result),
++                                                get_device_result (motion_cuda, result),
++                                                size, motion_cuda->cuda_stream),
++    "transfer the result");
++}
++
++static gboolean
++synchronize (GrdRdpMotionCuda *motion_cuda)
++{
++  return check_result (
++    motion_cuda,
++    motion_cuda->cuda_funcs->cuStreamSynchronize (motion_cuda->cuda_stream),
++    "synchronize the stream");
++}
++
++static gboolean
++queue_scan (GrdRdpMotionCuda *motion_cuda)
++{
++  CUdeviceptr result = get_device_result (motion_cuda, RESULT_BLOCKS);
++  void *args[] = {
++    &motion_cuda->frames[motion_cuda->current_frame],
++    &motion_cuda->reference,
++    &result,
++    &motion_cuda->width,
++    &motion_cuda->n_blocks,
++  };
++
++  motion_cuda->scanned_reference = 0;
++  if (!launch (motion_cuda, motion_cuda->kernels.scan_blocks,
++               motion_cuda->n_blocks, args) ||
++      !queue_download (motion_cuda, RESULT_BLOCKS,
++                       motion_cuda->n_blocks * sizeof (uint32_t)))
++    return FALSE;
++  motion_cuda->scanned_reference = motion_cuda->reference;
++
++  return TRUE;
++}
++
++gboolean
++grd_rdp_motion_cuda_take_frame (GrdRdpMotionCuda *motion_cuda,
++                                CUdeviceptr       luma,
++                                CUstream          cuda_stream)
++{
++  CudaFunctions *cuda_funcs = motion_cuda->cuda_funcs;
++  uint32_t current_frame = motion_cuda->current_frame;
++
++  motion_cuda->cuda_stream = cuda_stream;
++  if (!check_result (motion_cuda,
++                     cuda_funcs->cuMemcpyDtoDAsync (motion_cuda->frames[current_frame], luma,
++                                                    (size_t) motion_cuda->width *
++                                                    motion_cuda->height,
++                                                    cuda_stream),
++                     "copy the frame"))
++    return FALSE;
++
++  if (!motion_cuda->has_last_frame)
++    return TRUE;
++
++  motion_cuda->reference = motion_cuda->frames[!current_frame];
++
++  /* Every frame needs this, so do not wait another time */
++  return queue_scan (motion_cuda);
++}
++
++void
++grd_rdp_motion_cuda_finish_frame (GrdRdpMotionCuda *motion_cuda)
++{
++  motion_cuda->current_frame = !motion_cuda->current_frame;
++  motion_cuda->has_last_frame = TRUE;
++}
++
++gboolean
++grd_rdp_motion_cuda_has_last_frame (GrdRdpMotionCuda *motion_cuda)
++{
++  return motion_cuda->has_last_frame;
++}
++
++void
++grd_rdp_motion_cuda_use_picture (GrdRdpMotionCuda *motion_cuda,
++                                 int               picture)
++{
++  motion_cuda->reference = motion_cuda->pictures[picture];
++}
++
++gboolean
++grd_rdp_motion_cuda_store_picture (GrdRdpMotionCuda *motion_cuda,
++                                   int               picture)
++{
++  CudaFunctions *cuda_funcs = motion_cuda->cuda_funcs;
++  size_t size = (size_t) motion_cuda->width * motion_cuda->height;
++
++  if (!motion_cuda->pictures[picture] &&
++      !check_result (motion_cuda,
++                     cuda_funcs->cuMemAlloc (&motion_cuda->pictures[picture],
++                                             size + READ_AHEAD),
++                     "allocate memory"))
++    return FALSE;
++
++  return check_result (motion_cuda,
++                       cuda_funcs->cuMemcpyDtoDAsync (motion_cuda->pictures[picture],
++                                                      motion_cuda->frames[motion_cuda->current_frame],
++                                                      size, motion_cuda->cuda_stream),
++                       "store the picture");
++}
++
++gboolean
++grd_rdp_motion_cuda_compare_pictures (
++  GrdRdpMotionCuda *motion_cuda,
++  uint32_t          n_changed_blocks[GRD_RDP_MAX_REMEMBERED_PICTURES])
++{
++  CUdeviceptr result = get_device_result (motion_cuda, RESULT_COUNTS);
++  const uint32_t *counts = get_host_result (motion_cuda, RESULT_COUNTS);
++  CUdeviceptr pictures[GRD_RDP_MAX_REMEMBERED_PICTURES] = {0};
++  uint32_t n_pictures = 0;
++  void *args[] = {
++    &motion_cuda->frames[motion_cuda->current_frame],
++    &result,
++    &motion_cuda->width,
++    &motion_cuda->n_blocks,
++    pictures,
++    &n_pictures,
++  };
++  uint32_t i;
++
++  for (i = 0; i < GRD_RDP_MAX_REMEMBERED_PICTURES; ++i)
++    {
++      n_changed_blocks[i] = UINT32_MAX;
++      if (motion_cuda->pictures[i])
++        pictures[n_pictures++] = motion_cuda->pictures[i];
++    }
++  if (!n_pictures)
++    return TRUE;
++
++  if (!check_result (motion_cuda,
++                     motion_cuda->cuda_funcs->cuMemsetD8Async (result, 0,
++                                                               GRD_RDP_MAX_REMEMBERED_PICTURES * sizeof (uint32_t),
++                                                               motion_cuda->cuda_stream),
++                     "clear the result") ||
++      !launch (motion_cuda, motion_cuda->kernels.count_changed_blocks,
++               n_pictures * motion_cuda->n_blocks, args) ||
++      !queue_download (motion_cuda, RESULT_COUNTS, n_pictures * sizeof (uint32_t)) ||
++      !synchronize (motion_cuda))
++    return FALSE;
++
++  for (i = 0; i < GRD_RDP_MAX_REMEMBERED_PICTURES; ++i)
++    {
++      if (motion_cuda->pictures[i])
++        n_changed_blocks[i] = *counts++;
++    }
++
++  return TRUE;
++}
++
++static const uint32_t *
++get_blocks (void *data)
++{
++  GrdRdpMotionCuda *motion_cuda = data;
++
++  if (motion_cuda->scanned_reference != motion_cuda->reference &&
++      (!queue_scan (motion_cuda) || !synchronize (motion_cuda)))
++    return NULL;
++
++  return get_host_result (motion_cuda, RESULT_BLOCKS);
++}
++
++static const uint16_t *
++compare_probes (void                     *data,
++                const GrdRdpMotionProbe  *probes,
++                uint32_t                  n_probes,
++                const GrdRdpMotionVector *given,
++                uint32_t                  n_given,
++                GrdRdpMotionLine          line)
++{
++  GrdRdpMotionCuda *motion_cuda = data;
++  CUdeviceptr result = get_device_result (motion_cuda, RESULT_SADS);
++  GrdRdpMotionProbe param_probes[GRD_RDP_MOTION_MAX_PROBES] = {0};
++  GrdRdpMotionVector param_given[MAX_PARAM_VECTORS] = {0};
++  uint32_t n_vectors = n_given;
++  int32_t first_x = 0, first_y = 0, step_x = 0, step_y = 0;
++  void *args[] = {
++    &motion_cuda->frames[motion_cuda->current_frame],
++    &motion_cuda->reference,
++    &result,
++    &motion_cuda->width,
++    &motion_cuda->height,
++    param_probes,
++    &n_probes,
++    param_given,
++    &n_given,
++    &n_vectors,
++    &first_x,
++    &first_y,
++    &step_x,
++    &step_y,
++  };
++
++  g_assert (n_probes <= GRD_RDP_MOTION_MAX_PROBES);
++  g_assert (n_given <= GRD_RDP_MOTION_MAX_GIVEN_VECTORS);
++
++  memcpy (param_probes, probes, n_probes * sizeof (GrdRdpMotionProbe));
++  if (n_given)
++    memcpy (param_given, given, n_given * sizeof (GrdRdpMotionVector));
++
++  switch (line)
++    {
++    case GRD_RDP_MOTION_LINE_NONE:
++      break;
++    case GRD_RDP_MOTION_LINE_VERTICAL:
++      n_vectors += N_VERTICAL;
++      first_y = -GRD_RDP_MOTION_MAX_Y;
++      step_y = 1;
++      break;
++    case GRD_RDP_MOTION_LINE_HORIZONTAL:
++      n_vectors += N_HORIZONTAL;
++      first_x = -GRD_RDP_MOTION_MAX_X;
++      step_x = 1;
++      break;
++    }
++
++  if (!launch (motion_cuda, motion_cuda->kernels.compare_probes,
++               n_probes * n_vectors, args) ||
++      !queue_download (motion_cuda, RESULT_SADS,
++                       n_probes * n_vectors * sizeof (uint16_t)) ||
++      !synchronize (motion_cuda))
++    return NULL;
++
++  return get_host_result (motion_cuda, RESULT_SADS);
++}
++
++static const uint8_t *
++get_probe_rows (void                    *data,
++                const GrdRdpMotionProbe *probes,
++                uint32_t                 n_probes)
++{
++  GrdRdpMotionCuda *motion_cuda = data;
++  CUdeviceptr result = get_device_result (motion_cuda, RESULT_ROWS);
++  GrdRdpMotionProbe param_probes[GRD_RDP_MOTION_MAX_PROBES] = {0};
++  void *args[] = {
++    &motion_cuda->frames[motion_cuda->current_frame],
++    &result,
++    &motion_cuda->width,
++    param_probes,
++    &n_probes,
++  };
++
++  g_assert (n_probes <= GRD_RDP_MOTION_MAX_PROBES);
++  memcpy (param_probes, probes, n_probes * sizeof (GrdRdpMotionProbe));
++
++  if (!launch (motion_cuda, motion_cuda->kernels.copy_probe_rows,
++               n_probes * PROBE_ROWS_SIZE / 4, args) ||
++      !queue_download (motion_cuda, RESULT_ROWS, n_probes * PROBE_ROWS_SIZE) ||
++      !synchronize (motion_cuda))
++    return NULL;
++
++  return get_host_result (motion_cuda, RESULT_ROWS);
++}
++
++static bool
++search_area (void                    *data,
++             const GrdRdpMotionProbe *probes,
++             uint32_t                 n_probes,
++             uint32_t                 probe,
++             uint32_t                 n_needed,
++             const GrdRdpMotionMark   marks[GRD_RDP_MOTION_N_MARKS],
++             const GrdRdpMotionArea  *area,
++             uint32_t                *place)
++{
++  GrdRdpMotionCuda *motion_cuda = data;
++  CUdeviceptr result = get_device_result (motion_cuda, RESULT_PLACE);
++  GrdRdpMotionProbe param_probes[GRD_RDP_MOTION_MAX_PROBES] = {0};
++  void *args[] = {
++    &motion_cuda->frames[motion_cuda->current_frame],
++    &motion_cuda->reference,
++    &result,
++    &motion_cuda->width,
++    &motion_cuda->height,
++    param_probes,
++    &n_probes,
++    &probe,
++    &n_needed,
++    (void *) marks,
++    (void *) &area->min_x,
++    (void *) &area->n_columns,
++    (void *) &area->center_y,
++    (void *) &area->n_rows,
++  };
++
++  g_assert (n_probes <= GRD_RDP_MOTION_MAX_PROBES);
++  memcpy (param_probes, probes, n_probes * sizeof (GrdRdpMotionProbe));
++
++  if (!check_result (motion_cuda,
++                     motion_cuda->cuda_funcs->cuMemsetD8Async (result, 0xff,
++                                                               sizeof (uint32_t),
++                                                               motion_cuda->cuda_stream),
++                     "clear the result") ||
++      !launch (motion_cuda, motion_cuda->kernels.search_area,
++               area->n_columns * area->n_rows, args) ||
++      !queue_download (motion_cuda, RESULT_PLACE, sizeof (uint32_t)) ||
++      !synchronize (motion_cuda))
++    return false;
++
++  *place = *(const uint32_t *) get_host_result (motion_cuda, RESULT_PLACE);
++
++  return true;
++}
++
++static const uint16_t *
++get_costs (void                     *data,
++           const GrdRdpMotionVector *vectors,
++           uint32_t                  n_vectors)
++{
++  GrdRdpMotionCuda *motion_cuda = data;
++  CUdeviceptr blocks = get_device_result (motion_cuda, RESULT_BLOCKS);
++  CUdeviceptr result = get_device_result (motion_cuda, RESULT_COSTS);
++  GrdRdpMotionVector param_vectors[MAX_PARAM_VECTORS] = {0};
++  void *args[] = {
++    &motion_cuda->frames[motion_cuda->current_frame],
++    &motion_cuda->reference,
++    &blocks,
++    &result,
++    &motion_cuda->width,
++    &motion_cuda->height,
++    &motion_cuda->n_blocks,
++    param_vectors,
++    &n_vectors,
++  };
++
++  g_assert (n_vectors <= GRD_RDP_MOTION_MAX_CANDIDATES);
++  memcpy (param_vectors, vectors, n_vectors * sizeof (GrdRdpMotionVector));
++
++  if (!launch (motion_cuda, motion_cuda->kernels.get_costs,
++               n_vectors * motion_cuda->n_blocks, args) ||
++      !queue_download (motion_cuda, RESULT_COSTS,
++                       n_vectors * motion_cuda->n_blocks * sizeof (uint16_t)) ||
++      !synchronize (motion_cuda))
++    return NULL;
++
++  return get_host_result (motion_cuda, RESULT_COSTS);
++}
++
++const GrdRdpMotionBackend grd_rdp_motion_cuda_backend = {
++  .get_blocks = get_blocks,
++  .compare_probes = compare_probes,
++  .get_probe_rows = get_probe_rows,
++  .search_area = search_area,
++  .get_costs = get_costs,
++};
+diff --git a/src/grd-rdp-motion-cuda.h b/src/grd-rdp-motion-cuda.h
+new file mode 100644
+index 0000000..d480b13
+--- /dev/null
++++ b/src/grd-rdp-motion-cuda.h
+@@ -0,0 +1,73 @@
++/*
++ * Copyright (C) 2026 iFreeRDP contributors
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * Compares frames for the motion search in the memory of the GPU, where they are
++ * already. The CUDA context has to be current, also when freeing.
++ */
++
++#pragma once
++
++#include <ffnvcodec/dynlink_loader.h>
++#include <glib.h>
++
++#include "grd-rdp-motion.h"
++#include "grd-rdp-picture-memory.h"
++
++typedef struct _GrdRdpMotionCuda GrdRdpMotionCuda;
++
++typedef struct
++{
++  CUfunction scan_blocks;
++  CUfunction compare_probes;
++  CUfunction copy_probe_rows;
++  CUfunction search_area;
++  CUfunction get_costs;
++  CUfunction count_changed_blocks;
++} GrdRdpMotionCudaKernels;
++
++/* Takes a GrdRdpMotionCuda, and compares its current frame with the reference */
++extern const GrdRdpMotionBackend grd_rdp_motion_cuda_backend;
++
++/* The caller unloads the module, also after a failure if there is one */
++gboolean grd_rdp_motion_cuda_load_kernels (CudaFunctions           *cuda_funcs,
++                                           CUmodule                *module,
++                                           GrdRdpMotionCudaKernels *kernels);
++
++/* The requirements of the motion search for the size apply */
++GrdRdpMotionCuda *grd_rdp_motion_cuda_new (CudaFunctions                 *cuda_funcs,
++                                           const GrdRdpMotionCudaKernels *kernels,
++                                           uint32_t                       width,
++                                           uint32_t                       height);
++
++void grd_rdp_motion_cuda_free (GrdRdpMotionCuda *motion_cuda);
++
++/*
++ * Copies the brightness of the current frame. The reference is the last frame
++ * then. Everything else needs the stream to be synchronized after this.
++ */
++gboolean grd_rdp_motion_cuda_take_frame (GrdRdpMotionCuda *motion_cuda,
++                                         CUdeviceptr       luma,
++                                         CUstream          cuda_stream);
++
++/* The current frame becomes the last one */
++void grd_rdp_motion_cuda_finish_frame (GrdRdpMotionCuda *motion_cuda);
++
++gboolean grd_rdp_motion_cuda_has_last_frame (GrdRdpMotionCuda *motion_cuda);
++
++/* Makes a stored picture the reference for the current frame */
++void grd_rdp_motion_cuda_use_picture (GrdRdpMotionCuda *motion_cuda,
++                                      int               picture);
++
++/* Stores the current frame */
++gboolean grd_rdp_motion_cuda_store_picture (GrdRdpMotionCuda *motion_cuda,
++                                            int               picture);
++
++/* How many blocks of the current frame differ from the stored pictures */
++gboolean grd_rdp_motion_cuda_compare_pictures (
++  GrdRdpMotionCuda *motion_cuda,
++  uint32_t          n_changed_blocks[GRD_RDP_MAX_REMEMBERED_PICTURES]);
+diff --git a/src/grd-rdp-motion.c b/src/grd-rdp-motion.c
+new file mode 100644
+index 0000000..16aad14
 --- /dev/null
 +++ b/src/grd-rdp-motion.c
-@@ -0,0 +1,896 @@
+@@ -0,0 +1,716 @@
 +/*
 + * Copyright (C) 2026 iFreeRDP contributors
 + *
@@ -5330,20 +6718,15 @@ index 0000000..26fc85c
 +#include <stdlib.h>
 +#include <string.h>
 +
-+#if defined (__SSE2__) && !defined (NO_SIMD)
-+#include <emmintrin.h>
-+#endif
-+
 +#define BLOCK GRD_RDP_MOTION_BLOCK_SIZE
 +
 +/* Every second row of a block is compared */
 +#define COMPARED_PIXELS (BLOCK * BLOCK / 2)
 +/* Scrolled content may be drawn slightly different */
 +#define MATCHED_COST (3 * COMPARED_PIXELS / 2)
-+/* Pixels that differ more are coded anew anyway, no matter how much they differ */
-+#define MAX_GROUP_SAD (8 * 8)
 +/* What a vector has to save. Blocks with the end of a letter matter too */
 +#define VECTOR_COST 32
++#define OUTSIDE UINT16_MAX
 +
 +/* Probes are the middle rows of a block */
 +#define PROBE_OFFSET 8
@@ -5352,7 +6735,7 @@ index 0000000..26fc85c
 +#define PROBE_MATCHED_SAD (3 * PROBE_PIXELS)
 +#define PROBE_MIN_DETAIL (2 * PROBE_PIXELS)
 +
-+#define MAX_PROBES 40
++#define MAX_PROBES GRD_RDP_MOTION_MAX_PROBES
 +#define MAX_PROBES_AFTER_MISSES 10
 +#define MAX_SIDEWAYS_PROBES 12
 +#define MAX_AREA_PROBES 8
@@ -5361,13 +6744,13 @@ index 0000000..26fc85c
 +#define AREA_Y 384
 +/* Around the motion of the last frame */
 +#define NEAR_AREA 32
-+#define N_AREA_MARKS 3
++#define N_AREA_MARKS (GRD_RDP_MOTION_N_MARKS / 2)
 +/* The same letters appear in many places, other probes have to agree */
 +#define MIN_AREA_SUPPORT 3
 +
 +#define MAX_FOUND 16
 +#define MAX_NEW_VECTORS 4
-+#define MAX_VECTORS (1 + GRD_RDP_MOTION_N_KEPT_VECTORS + 3 * MAX_NEW_VECTORS)
++#define MAX_VECTORS (GRD_RDP_MOTION_MAX_GIVEN_VECTORS + 3 * MAX_NEW_VECTORS)
 +
 +/* Changes of 1 / MIN_CHANGE of the frame and less are not worth the search */
 +#define MIN_CHANGE 100
@@ -5377,28 +6760,33 @@ index 0000000..26fc85c
 +#define GUARD_HITS 10
 +#define GUARD_HOLD_US (10 * 1000 * 1000)
 +
++_Static_assert (MAX_VECTORS - 1 <= GRD_RDP_MOTION_MAX_CANDIDATES,
++                "Too many vectors for the backend");
++
 +typedef struct
 +{
-+  const uint8_t *current;
-+  const uint8_t *last;
++  const GrdRdpMotionBackend *backend;
++  void *data;
 +  int width;
 +  int height;
 +} Images;
 +
++/* What the backend found out about the probes, in the same order */
 +typedef struct
 +{
-+  int x;
-+  int y;
-+  /* Without motion */
-+  uint32_t sad;
-+  /* A probe with little detail almost matches many places */
-+  uint32_t matched_sad;
-+} Probe;
++  const uint16_t *sads;
++  uint32_t n_given;
++  uint32_t n_vectors;
++  /* Of vector 0 on the line */
++  uint32_t middle;
++} Comparison;
 +
 +typedef struct
 +{
 +  GrdRdpMotionVector vector;
 +  uint32_t n_votes;
++  /* Which probes match the vector */
++  uint64_t matches;
 +} FoundVector;
 +
 +typedef struct
@@ -5407,176 +6795,63 @@ index 0000000..26fc85c
 +  uint32_t n_vectors;
 +} Found;
 +
-+/* width is 16 or 32 */
-+static inline uint32_t
-+get_row_sad (const uint8_t *a,
-+             const uint8_t *b,
-+             int            width)
-+{
-+#if defined (__SSE2__) && !defined (NO_SIMD)
-+  __m128i sum;
-+
-+  sum = _mm_sad_epu8 (_mm_loadu_si128 ((const __m128i *) a),
-+                      _mm_loadu_si128 ((const __m128i *) b));
-+  if (width == BLOCK)
-+    {
-+      sum = _mm_add_epi64 (sum,
-+                           _mm_sad_epu8 (_mm_loadu_si128 ((const __m128i *) (a + 16)),
-+                                         _mm_loadu_si128 ((const __m128i *) (b + 16))));
-+    }
-+
-+  return _mm_cvtsi128_si32 (sum) + _mm_cvtsi128_si32 (_mm_srli_si128 (sum, 8));
-+#else
-+  uint32_t sum = 0;
-+  int i;
-+
-+  for (i = 0; i < width; ++i)
-+    sum += abs (a[i] - b[i]);
-+
-+  return sum;
-+#endif
-+}
-+
-+/* Stops early, once the sum reaches the limit */
-+static inline uint32_t
-+get_sad (const Images *images,
-+         int           x,
-+         int           y,
-+         int           width,
-+         int           height,
-+         int           row_step,
-+         int           mv_x,
-+         int           mv_y,
-+         uint32_t      limit)
-+{
-+  int stride = images->width;
-+  const uint8_t *a = images->current + (size_t) y * stride + x;
-+  const uint8_t *b = images->last + (size_t) (y + mv_y) * stride + x + mv_x;
-+  uint32_t sad = 0;
-+  int i;
-+
-+  for (i = 0; i < height; i += row_step)
-+    {
-+      sad += get_row_sad (a + (size_t) i * stride, b + (size_t) i * stride, width);
-+      if (sad >= limit)
-+        return sad;
-+    }
-+
-+  return sad;
-+}
-+
-+static inline bool
-+is_inside (const Images *images,
-+           int           x,
-+           int           y,
-+           int           width,
-+           int           height)
-+{
-+  return x >= 0 && y >= 0 &&
-+         x + width <= images->width && y + height <= images->height;
-+}
-+
-+/*
-+ * Estimates what is left to code. A part of a block that moved should not lose
-+ * against the rest, that has just become visible. So limit every 8 pixels.
-+ */
-+static uint32_t
-+get_block_cost (const Images *images,
-+                int           x,
-+                int           y,
-+                int           width,
-+                int           mv_x,
-+                int           mv_y)
-+{
-+  int stride = images->width;
-+  const uint8_t *a = images->current + (size_t) y * stride + x;
-+  const uint8_t *b = images->last + (size_t) (y + mv_y) * stride + x + mv_x;
-+  int i, j;
-+
-+#if defined (__SSE2__) && !defined (NO_SIMD)
-+  const __m128i limit = _mm_set1_epi64x (MAX_GROUP_SAD);
-+  __m128i sum = _mm_setzero_si128 ();
-+
-+  for (i = 0; i < BLOCK; i += 2)
-+    {
-+      for (j = 0; j < width; j += 16)
-+        {
-+          __m128i sad =
-+            _mm_sad_epu8 (_mm_loadu_si128 ((const __m128i *) (a + (size_t) i * stride + j)),
-+                          _mm_loadu_si128 ((const __m128i *) (b + (size_t) i * stride + j)));
-+
-+          sum = _mm_add_epi64 (sum, _mm_min_epi16 (sad, limit));
-+        }
-+    }
-+
-+  return _mm_cvtsi128_si32 (sum) + _mm_cvtsi128_si32 (_mm_srli_si128 (sum, 8));
-+#else
-+  uint32_t cost = 0;
-+
-+  for (i = 0; i < BLOCK; i += 2)
-+    {
-+      for (j = 0; j < width; j += 8)
-+        {
-+          uint32_t sad = 0;
-+          int k;
-+
-+          for (k = j; k < j + 8; ++k)
-+            sad += abs (a[(size_t) i * stride + k] - b[(size_t) i * stride + k]);
-+          cost += sad < MAX_GROUP_SAD ? sad : MAX_GROUP_SAD;
-+        }
-+    }
-+
-+  return cost;
-+#endif
-+}
-+
-+/* Blank areas and plain lines look the same everywhere */
-+static uint32_t
-+get_detail (const Images *images,
-+            int           x,
-+            int           y)
-+{
-+  uint32_t across = 0;
-+  uint32_t down = 0;
-+  int i;
-+
-+  y += PROBE_OFFSET;
-+  for (i = 0; i < PROBE_HEIGHT; i += 2)
-+    {
-+      const uint8_t *row = images->current + (size_t) (y + i) * images->width + x;
-+
-+      across += get_row_sad (row, row + 1, BLOCK);
-+      /* The rows of upscaled content are equal in pairs */
-+      down += get_row_sad (row, row + 3 * images->width, BLOCK);
-+    }
-+
-+  return 2 * (across < down ? across : down);
-+}
++_Static_assert (MAX_PROBES <= 64, "Too many probes for the mask");
 +
 +static bool
-+is_probe_match (const Images       *images,
-+                const Probe        *probe,
-+                GrdRdpMotionVector  vector)
++compare_probes (const Images             *images,
++                const GrdRdpMotionProbe  *probes,
++                uint32_t                  n_probes,
++                const GrdRdpMotionVector *given,
++                uint32_t                  n_given,
++                GrdRdpMotionLine          line,
++                Comparison               *comparison)
 +{
-+  if (!is_inside (images, probe->x + vector.x, probe->y + vector.y,
-+                  BLOCK, PROBE_HEIGHT))
-+    return false;
++  uint32_t middle = line == GRD_RDP_MOTION_LINE_VERTICAL ? GRD_RDP_MOTION_MAX_Y :
++                    line == GRD_RDP_MOTION_LINE_HORIZONTAL ? GRD_RDP_MOTION_MAX_X : 0;
 +
-+  return get_sad (images, probe->x, probe->y, BLOCK, PROBE_HEIGHT, 1,
-+                  vector.x, vector.y, probe->matched_sad) < probe->matched_sad;
++  comparison->n_given = n_given;
++  comparison->middle = n_given + middle;
++  comparison->n_vectors = n_given;
++  if (line != GRD_RDP_MOTION_LINE_NONE)
++    comparison->n_vectors += 2 * middle + 1;
++
++  comparison->sads = images->backend->compare_probes (images->data, probes, n_probes,
++                                                      given, n_given, line);
++
++  return comparison->sads != NULL;
++}
++
++/* Which probes match the vector with this index */
++static uint64_t
++get_matches (const Comparison        *comparison,
++             const GrdRdpMotionProbe *probes,
++             uint32_t                 n_probes,
++             uint32_t                 index)
++{
++  uint64_t matches = 0;
++  uint32_t i;
++
++  for (i = 0; i < n_probes; ++i)
++    {
++      if (comparison->sads[i * comparison->n_vectors + index] < probes[i].matched_sad)
++        matches |= UINT64_C (1) << i;
++    }
++
++  return matches;
 +}
 +
 +/* Takes the best place, or the closest one of several equal places */
 +static bool
-+search_line (const Images       *images,
-+             const Probe        *probe,
-+             int                 step_x,
-+             int                 step_y,
-+             int                 max_distance,
-+             GrdRdpMotionVector *vector)
++search_line (const Comparison        *comparison,
++             const GrdRdpMotionProbe *probes,
++             uint32_t                 probe,
++             int                     *offset)
 +{
-+  uint32_t best_sad = probe->sad / 4 < probe->matched_sad ? probe->sad / 4
-+                                                          : probe->matched_sad;
++  const uint16_t *sads = comparison->sads + probe * comparison->n_vectors +
++                         comparison->middle;
++  int max_distance = comparison->middle - comparison->n_given;
++  uint32_t best_sad = sads[0] / 4 < probes[probe].matched_sad ? sads[0] / 4u
++                                                              : probes[probe].matched_sad;
 +  bool found = false;
 +  int distance;
 +  int sign;
@@ -5585,21 +6860,10 @@ index 0000000..26fc85c
 +    {
 +      for (sign = -1; sign <= 1; sign += 2)
 +        {
-+          int mv_x = step_x * distance * sign;
-+          int mv_y = step_y * distance * sign;
-+          uint32_t sad;
-+
-+          if (!is_inside (images, probe->x + mv_x, probe->y + mv_y,
-+                          BLOCK, PROBE_HEIGHT))
-+            continue;
-+
-+          sad = get_sad (images, probe->x, probe->y, BLOCK, PROBE_HEIGHT, 1,
-+                         mv_x, mv_y, best_sad);
-+          if (sad < best_sad)
++          if (sads[distance * sign] < best_sad)
 +            {
-+              best_sad = sad;
-+              vector->x = mv_x;
-+              vector->y = mv_y;
++              best_sad = sads[distance * sign];
++              *offset = distance * sign;
 +              found = true;
 +            }
 +        }
@@ -5612,83 +6876,31 @@ index 0000000..26fc85c
 +
 +/* The steepest places in a row of the probe */
 +static void
-+get_marks (const uint8_t *row,
-+           int            marks[N_AREA_MARKS])
++get_marks (const uint8_t    *row,
++           uint32_t          y,
++           GrdRdpMotionMark  marks[N_AREA_MARKS])
 +{
 +  int i, j;
 +
 +  for (i = 0; i < N_AREA_MARKS; ++i)
 +    {
 +      int best = -1;
++      int x = 0;
 +
-+      marks[i] = 0;
 +      for (j = 1; j < BLOCK; ++j)
 +        {
 +          int steepness = abs (row[j] - row[j - 1]);
-+          bool is_taken = (i > 0 && abs (j - marks[0]) < 3) ||
-+                          (i > 1 && abs (j - marks[1]) < 3);
++          bool is_taken = (i > 0 && abs (j - marks[0].x) < 3) ||
++                          (i > 1 && abs (j - marks[1].x) < 3);
 +
 +          if (!is_taken && steepness > best)
 +            {
 +              best = steepness;
-+              marks[i] = j;
++              x = j;
 +            }
 +        }
++      marks[i] = (GrdRdpMotionMark) { y, x, row[x] };
 +    }
-+}
-+
-+static bool
-+has_support (const Images       *images,
-+             const Probe        *probes,
-+             uint32_t            n_probes,
-+             GrdRdpMotionVector  vector)
-+{
-+  uint32_t n_needed = n_probes < MIN_AREA_SUPPORT ? n_probes : MIN_AREA_SUPPORT;
-+  uint32_t i;
-+
-+  for (i = 0; i < n_probes && n_needed > 0; ++i)
-+    {
-+      if (is_probe_match (images, &probes[i], vector))
-+        --n_needed;
-+    }
-+
-+  return n_needed == 0;
-+}
-+
-+/* Finds the places where the marks have the same brightness, for 16 columns */
-+static inline uint32_t
-+compare_marks (const uint8_t *row,
-+               const uint8_t *last_row,
-+               const int      marks[N_AREA_MARKS])
-+{
-+#if defined (__SSE2__) && !defined (NO_SIMD)
-+  __m128i equal = _mm_set1_epi8 (-1);
-+  int i;
-+
-+  for (i = 0; i < N_AREA_MARKS; ++i)
-+    {
-+      __m128i pixels = _mm_loadu_si128 ((const __m128i *) (last_row + marks[i]));
-+
-+      equal = _mm_and_si128 (equal,
-+                             _mm_cmpeq_epi8 (pixels,
-+                                             _mm_set1_epi8 (row[marks[i]])));
-+    }
-+
-+  return _mm_movemask_epi8 (equal);
-+#else
-+  uint32_t mask = 0;
-+  int i;
-+
-+  for (i = 0; i < 16; ++i)
-+    {
-+      if (last_row[i + marks[0]] == row[marks[0]] &&
-+          last_row[i + marks[1]] == row[marks[1]] &&
-+          last_row[i + marks[2]] == row[marks[2]])
-+        mask |= 1u << i;
-+    }
-+
-+  return mask;
-+#endif
 +}
 +
 +/*
@@ -5696,78 +6908,66 @@ index 0000000..26fc85c
 + * from its place, like a window that is dragged.
 + */
 +static bool
-+search_area (const Images       *images,
-+             const Probe        *probe,
-+             const Probe        *probes,
-+             uint32_t            n_probes,
-+             GrdRdpMotionVector  center,
-+             int                 distance_x,
-+             int                 distance_y,
-+             GrdRdpMotionVector *vector)
++search_area (const Images            *images,
++             const GrdRdpMotionProbe *probes,
++             uint32_t                 n_probes,
++             uint32_t                 probe,
++             const uint8_t           *rows,
++             GrdRdpMotionVector       center,
++             int                      distance_x,
++             int                      distance_y,
++             bool                    *found,
++             GrdRdpMotionVector      *vector)
 +{
-+  const int stride = images->width;
-+  const uint8_t *row_1 = images->current +
-+                         (size_t) (probe->y + PROBE_HEIGHT / 4) * stride + probe->x;
-+  const uint8_t *row_2 = row_1 + PROBE_HEIGHT / 2 * stride;
-+  int marks_1[N_AREA_MARKS];
-+  int marks_2[N_AREA_MARKS];
-+  int min_x = probe->x + center.x - distance_x;
-+  int max_x = probe->x + center.x + distance_x;
-+  int i;
++  GrdRdpMotionMark marks[GRD_RDP_MOTION_N_MARKS];
++  GrdRdpMotionArea area;
++  int max_x = probes[probe].x + center.x + distance_x;
++  uint32_t place;
++  int row;
++  int y;
 +
-+  if (min_x < 0)
-+    min_x = 0;
++  *found = false;
++
++  area.min_x = probes[probe].x + center.x - distance_x;
++  if (area.min_x < 0)
++    area.min_x = 0;
 +  if (max_x > images->width - BLOCK)
 +    max_x = images->width - BLOCK;
++  if (max_x < area.min_x)
++    return true;
 +
-+  get_marks (row_1, marks_1);
-+  get_marks (row_2, marks_2);
++  /* The remainder of less than 16 pixels at the end is left out */
++  area.n_columns = (max_x - area.min_x + 1) / 16 * 16;
++  area.center_y = probes[probe].y + center.y;
++  area.n_rows = 2 * distance_y + 1;
++  if (!area.n_columns)
++    return true;
 +
-+  /* The closest rows first */
-+  for (i = 0; i <= 2 * distance_y; ++i)
-+    {
-+      int y = probe->y + center.y + (i % 2 ? -(i + 1) / 2 : i / 2);
-+      const uint8_t *last_row_1;
-+      int x;
++  rows += probe * 2 * BLOCK;
++  get_marks (rows, PROBE_HEIGHT / 4, marks);
++  get_marks (rows + BLOCK, 3 * PROBE_HEIGHT / 4, marks + N_AREA_MARKS);
 +
-+      if (y < 0 || y + PROBE_HEIGHT > images->height)
-+        continue;
++  if (!images->backend->search_area (images->data, probes, n_probes, probe,
++                                     n_probes < MIN_AREA_SUPPORT ? n_probes
++                                                                 : MIN_AREA_SUPPORT,
++                                     marks, &area, &place))
++    return false;
++  if (place == UINT32_MAX)
++    return true;
 +
-+      last_row_1 = images->last + (size_t) (y + PROBE_HEIGHT / 4) * stride;
++  row = place / area.n_columns;
++  y = area.center_y + (row % 2 ? -(row + 1) / 2 : row / 2);
++  vector->x = area.min_x + (int) (place % area.n_columns) - probes[probe].x;
++  vector->y = y - probes[probe].y;
++  *found = true;
 +
-+      /* The remainder of less than 16 pixels at the end is left out */
-+      for (x = min_x; x + 15 <= max_x; x += 16)
-+        {
-+          uint32_t mask = compare_marks (row_1, last_row_1 + x, marks_1);
-+
-+          if (!mask)
-+            continue;
-+
-+          mask &= compare_marks (row_2,
-+                                 last_row_1 + PROBE_HEIGHT / 2 * stride + x,
-+                                 marks_2);
-+          for (; mask; mask &= mask - 1)
-+            {
-+              GrdRdpMotionVector candidate;
-+
-+              candidate.x = x + __builtin_ctz (mask) - probe->x;
-+              candidate.y = y - probe->y;
-+              if (is_probe_match (images, probe, candidate) &&
-+                  has_support (images, probes, n_probes, candidate))
-+                {
-+                  *vector = candidate;
-+                  return true;
-+                }
-+            }
-+        }
-+    }
-+
-+  return false;
++  return true;
 +}
 +
 +static void
 +add_vote (Found              *found,
-+          GrdRdpMotionVector  vector)
++          GrdRdpMotionVector  vector,
++          uint64_t            matches)
 +{
 +  uint32_t i;
 +
@@ -5782,10 +6982,7 @@ index 0000000..26fc85c
 +    }
 +
 +  if (found->n_vectors < MAX_FOUND)
-+    {
-+      found->vectors[found->n_vectors].vector = vector;
-+      found->vectors[found->n_vectors++].n_votes = 1;
-+    }
++    found->vectors[found->n_vectors++] = (FoundVector) { vector, 1, matches };
 +}
 +
 +static void
@@ -5804,12 +7001,13 @@ index 0000000..26fc85c
 +  vectors[(*n_vectors)++] = vector;
 +}
 +
-+/* Moves the vectors with the most votes to the list */
-+static void
++/* Moves the vectors with the most votes to the list, and returns which probes match them */
++static uint64_t
 +take_found_vectors (Found              *found,
 +                    GrdRdpMotionVector *vectors,
 +                    uint32_t           *n_vectors)
 +{
++  uint64_t matches = 0;
 +  uint32_t i, j;
 +
 +  for (i = 0; i < MAX_NEW_VECTORS; ++i)
@@ -5826,59 +7024,46 @@ index 0000000..26fc85c
 +        break;
 +
 +      add_vector (vectors, n_vectors, best->vector);
++      matches |= best->matches;
 +      best->n_votes = 0;
 +    }
 +
 +  found->n_vectors = 0;
++
++  return matches;
 +}
 +
 +static uint32_t
-+drop_explained_probes (const Images             *images,
-+                       Probe                    *probes,
-+                       uint32_t                  n_probes,
-+                       const GrdRdpMotionVector *vectors,
-+                       uint32_t                  n_vectors)
++drop_probes (GrdRdpMotionProbe *probes,
++             uint32_t           n_probes,
++             uint64_t           dropped)
 +{
 +  uint32_t n_left = 0;
-+  uint32_t i, j;
++  uint32_t i;
 +
 +  for (i = 0; i < n_probes; ++i)
 +    {
-+      for (j = 1; j < n_vectors; ++j)
-+        {
-+          if (is_probe_match (images, &probes[i], vectors[j]))
-+            break;
-+        }
-+      if (j == n_vectors)
++      if (!(dropped >> i & 1))
 +        probes[n_left++] = probes[i];
 +    }
 +
 +  return n_left;
 +}
 +
-+/* Whether one of the vectors, that are already known, applies to the probe too */
++/* Whether one of the vectors, that were already found, applies to the probe too */
 +static bool
-+vote_for_known_vector (const Images             *images,
-+                       const Probe              *probe,
-+                       const GrdRdpMotionVector *vectors,
-+                       uint32_t                  n_vectors,
-+                       Found                    *found)
++vote_for_found_vector (Found    *found,
++                       uint32_t  probe)
 +{
 +  uint32_t i;
 +
 +  for (i = 0; i < found->n_vectors; ++i)
 +    {
-+      if (is_probe_match (images, probe, found->vectors[i].vector))
++      if (found->vectors[i].matches >> probe & 1)
 +        {
 +          ++found->vectors[i].n_votes;
 +          return true;
 +        }
-+    }
-+
-+  for (i = 1; i < n_vectors; ++i)
-+    {
-+      if (is_probe_match (images, probe, vectors[i]))
-+        return true;
 +    }
 +
 +  return false;
@@ -5886,105 +7071,143 @@ index 0000000..26fc85c
 +
 +/*
 + * Content usually moves up or down, sometimes sideways, and rarely in both
-+ * directions. The first vector is no motion.
++ * directions. The first vector is no motion. After each step, only the probes
++ * remain that none of the vectors explains.
 + */
-+static uint32_t
++static bool
 +find_vectors (GrdRdpMotionSearch *search,
 +              const Images       *images,
-+              Probe              *probes,
++              GrdRdpMotionProbe  *probes,
 +              uint32_t            n_probes,
-+              GrdRdpMotionVector *vectors)
++              GrdRdpMotionVector *vectors,
++              uint32_t           *n_vectors)
 +{
 +  uint32_t n_all_probes = n_probes;
-+  GrdRdpMotionVector vector;
++  GrdRdpMotionVector vector = {0};
++  Comparison comparison;
 +  Found found = {0};
-+  uint32_t n_vectors = 1;
++  const uint8_t *rows;
++  uint64_t explained = 0;
 +  uint32_t n_tries;
 +  uint32_t n_failed = 0;
 +  uint32_t i;
++  int offset;
 +
 +  vectors[0] = (GrdRdpMotionVector) {0};
++  *n_vectors = 1;
 +
 +  for (i = 0; i < search->n_last_vectors; ++i)
-+    add_vector (vectors, &n_vectors, search->last_vectors[i]);
++    add_vector (vectors, n_vectors, search->last_vectors[i]);
++
++  if (!n_probes)
++    return true;
++
++  if (!compare_probes (images, probes, n_probes, vectors, *n_vectors,
++                       GRD_RDP_MOTION_LINE_VERTICAL, &comparison))
++    return false;
++
++  for (i = 1; i < *n_vectors; ++i)
++    explained |= get_matches (&comparison, probes, n_probes, i);
 +
 +  for (i = 0; i < n_probes; ++i)
 +    {
-+      if (!vote_for_known_vector (images, &probes[i], vectors, n_vectors, &found) &&
-+          search_line (images, &probes[i], 0, 1, GRD_RDP_MOTION_MAX_Y, &vector))
-+        add_vote (&found, vector);
++      if (!vote_for_found_vector (&found, i) && !(explained >> i & 1) &&
++          search_line (&comparison, probes, i, &offset))
++        {
++          vector = (GrdRdpMotionVector) { .y = offset };
++          add_vote (&found, vector, get_matches (&comparison, probes, n_probes,
++                                                 comparison.middle + offset));
++        }
 +    }
-+  take_found_vectors (&found, vectors, &n_vectors);
++  explained |= take_found_vectors (&found, vectors, n_vectors);
 +
-+  n_probes = drop_explained_probes (images, probes, n_probes, vectors, n_vectors);
++  n_probes = drop_probes (probes, n_probes, explained);
 +  if (n_probes * 4 < n_all_probes)
-+    return n_vectors;
++    return true;
++
++  if (!compare_probes (images, probes, n_probes, NULL, 0,
++                       GRD_RDP_MOTION_LINE_HORIZONTAL, &comparison))
++    return false;
 +
 +  n_tries = n_probes < MAX_SIDEWAYS_PROBES ? n_probes : MAX_SIDEWAYS_PROBES;
 +  for (i = 0; i < n_tries; ++i)
 +    {
-+      const Probe *probe = &probes[i * n_probes / n_tries];
++      uint32_t probe = i * n_probes / n_tries;
 +
-+      if (!vote_for_known_vector (images, probe, vectors, n_vectors, &found) &&
-+          search_line (images, probe, 1, 0, GRD_RDP_MOTION_MAX_X, &vector))
-+        add_vote (&found, vector);
++      if (!vote_for_found_vector (&found, probe) &&
++          search_line (&comparison, probes, probe, &offset))
++        {
++          vector = (GrdRdpMotionVector) { .x = offset };
++          add_vote (&found, vector, get_matches (&comparison, probes, n_probes,
++                                                 comparison.middle + offset));
++        }
 +    }
-+  take_found_vectors (&found, vectors, &n_vectors);
++  explained = take_found_vectors (&found, vectors, n_vectors);
 +
-+  n_probes = drop_explained_probes (images, probes, n_probes, vectors, n_vectors);
++  n_probes = drop_probes (probes, n_probes, explained);
 +  if (n_probes * 4 < n_all_probes * 3)
-+    return n_vectors;
++    return true;
++
++  rows = images->backend->get_probe_rows (images->data, probes, n_probes);
++  if (!rows)
++    return false;
 +
 +  n_tries = n_probes < MAX_AREA_PROBES ? n_probes : MAX_AREA_PROBES;
 +  for (i = 0; i < n_tries && n_failed < MAX_FAILED_AREA_PROBES; ++i)
 +    {
 +      /* Begin in the middle. What a window uncovers is at the edges */
-+      const Probe *probe = &probes[(i + n_tries / 2) % n_tries * n_probes / n_tries];
++      uint32_t probe = (i + n_tries / 2) % n_tries * n_probes / n_tries;
 +      bool is_found = false;
 +      uint32_t j;
 +
-+      if (vote_for_known_vector (images, probe, vectors, n_vectors, &found))
++      if (vote_for_found_vector (&found, probe))
 +        continue;
 +
 +      for (j = 0; j < search->n_last_vectors && !is_found; ++j)
 +        {
-+          is_found = search_area (images, probe, probes, n_probes,
-+                                  search->last_vectors[j],
-+                                  NEAR_AREA, NEAR_AREA, &vector);
++          if (!search_area (images, probes, n_probes, probe, rows,
++                            search->last_vectors[j], NEAR_AREA, NEAR_AREA,
++                            &is_found, &vector))
++            return false;
 +        }
 +
 +      /* This takes the longest. If it does not help, do not repeat it often */
-+      if (!is_found && search->n_misses % 4 == 0)
++      if (!is_found && search->n_misses % 4 == 0 &&
++          !search_area (images, probes, n_probes, probe, rows, vectors[0],
++                        AREA_X, AREA_Y, &is_found, &vector))
++        return false;
++
++      if (!is_found)
 +        {
-+          is_found = search_area (images, probe, probes, n_probes, vectors[0],
-+                                  AREA_X, AREA_Y, &vector);
++          ++n_failed;
++          continue;
 +        }
 +
-+      if (is_found)
-+        add_vote (&found, vector);
-+      else
-+        ++n_failed;
++      if (!compare_probes (images, probes, n_probes, &vector, 1,
++                           GRD_RDP_MOTION_LINE_NONE, &comparison))
++        return false;
++      add_vote (&found, vector, get_matches (&comparison, probes, n_probes, 0));
 +    }
-+  take_found_vectors (&found, vectors, &n_vectors);
++  take_found_vectors (&found, vectors, n_vectors);
 +
-+  return n_vectors;
++  return true;
 +}
 +
 +/* Takes the block with the most detail out of every part of the change */
 +static uint32_t
-+place_probes (const Images       *images,
-+              const uint8_t      *is_changed,
-+              uint32_t            n_blocks,
-+              uint32_t            n_changed,
-+              uint32_t            max_probes,
-+              Probe              *probes)
++place_probes (const Images      *images,
++              const uint32_t    *blocks,
++              uint32_t           n_blocks,
++              uint32_t           n_changed,
++              uint32_t           max_probes,
++              GrdRdpMotionProbe *probes)
 +{
 +  int cols = (images->width + BLOCK - 1) / BLOCK;
 +  uint32_t n_probes = 0;
 +  uint32_t n_seen = 0;
 +  uint32_t part = 0;
 +  uint32_t best_detail = 0;
-+  Probe best = {0};
++  GrdRdpMotionProbe best = {0};
 +  uint32_t i;
 +
 +  for (i = 0; i < n_blocks; ++i)
@@ -5993,7 +7216,7 @@ index 0000000..26fc85c
 +      int y = i / cols * BLOCK;
 +      uint32_t detail;
 +
-+      if (!is_changed[i])
++      if (!blocks[i])
 +        continue;
 +
 +      if ((uint64_t) n_seen * max_probes / n_changed != part)
@@ -6008,7 +7231,7 @@ index 0000000..26fc85c
 +      if (x + BLOCK > images->width)
 +        continue;
 +
-+      detail = get_detail (images, x, y);
++      detail = 2 * (blocks[i] >> 16);
 +      if (detail > best_detail)
 +        {
 +          best_detail = detail;
@@ -6021,57 +7244,51 @@ index 0000000..26fc85c
 +  if (best_detail >= PROBE_MIN_DETAIL)
 +    probes[n_probes++] = best;
 +
-+  for (i = 0; i < n_probes; ++i)
-+    {
-+      probes[i].sad = get_sad (images, probes[i].x, probes[i].y,
-+                               BLOCK, PROBE_HEIGHT, 1, 0, 0, UINT32_MAX);
-+    }
-+
 +  return n_probes;
 +}
 +
-+static void
++static bool
 +choose_vectors (GrdRdpMotionSearch       *search,
 +                const Images             *images,
-+                const uint8_t            *is_changed,
++                const uint32_t           *blocks,
 +                const GrdRdpMotionVector *candidates,
 +                uint32_t                  n_candidates,
 +                GrdRdpMotionVector       *vectors,
 +                GrdRdpMotionStats        *stats)
 +{
 +  int cols = (images->width + BLOCK - 1) / BLOCK;
++  const uint16_t *costs = NULL;
 +  uint32_t n_uses[MAX_VECTORS] = {0};
 +  uint32_t i, j;
++
++  if (n_candidates > 1)
++    {
++      costs = images->backend->get_costs (images->data, candidates + 1,
++                                          n_candidates - 1);
++      if (!costs)
++        return false;
++    }
 +
 +  for (i = 0; i < stats->total_blocks; ++i)
 +    {
 +      int x = i % cols * BLOCK;
-+      int y = i / cols * BLOCK;
 +      int width = images->width - x < BLOCK ? images->width - x : BLOCK;
 +      uint32_t scale = BLOCK / width;
 +      uint32_t best_cost;
 +      uint32_t best = 0;
 +
-+      if (!is_changed[i])
++      if (!blocks[i])
 +        continue;
 +
-+      best_cost = scale * get_block_cost (images, x, y, width, 0, 0);
++      best_cost = scale * (blocks[i] & UINT16_MAX);
 +      for (j = 1; j < n_candidates; ++j)
 +        {
 +          uint32_t vector_cost = best ? 0 : VECTOR_COST;
-+          uint32_t cost;
++          uint32_t cost = costs[(j - 1) * stats->total_blocks + i];
 +
-+          if (best_cost <= vector_cost)
-+            break;
-+          if (!is_inside (images, x + candidates[j].x, y + candidates[j].y,
-+                          width, BLOCK))
-+            continue;
-+
-+          cost = scale * get_block_cost (images, x, y, width,
-+                                         candidates[j].x, candidates[j].y);
-+          if (cost + vector_cost < best_cost)
++          if (cost != OUTSIDE && scale * cost + vector_cost < best_cost)
 +            {
-+              best_cost = cost;
++              best_cost = scale * cost;
 +              best = j;
 +            }
 +        }
@@ -6103,6 +7320,8 @@ index 0000000..26fc85c
 +      search->last_vectors[search->n_last_vectors++] = candidates[best];
 +      n_uses[best] = 0;
 +    }
++
++  return true;
 +}
 +
 +static bool
@@ -6118,21 +7337,20 @@ index 0000000..26fc85c
 +  return stats->matched_blocks * 2 >= stats->changed_blocks;
 +}
 +
-+void
-+grd_rdp_motion_search_run (GrdRdpMotionSearch *search,
-+                           const uint8_t      *current,
-+                           const uint8_t      *last,
-+                           uint32_t            width,
-+                           uint32_t            height,
-+                           GrdRdpMotionVector *vectors,
-+                           GrdRdpMotionStats  *stats)
++bool
++grd_rdp_motion_search_run (GrdRdpMotionSearch        *search,
++                           const GrdRdpMotionBackend *backend,
++                           void                      *backend_data,
++                           uint32_t                   width,
++                           uint32_t                   height,
++                           GrdRdpMotionVector        *vectors,
++                           GrdRdpMotionStats         *stats)
 +{
-+  Images images = { current, last, width, height };
-+  int cols = (width + BLOCK - 1) / BLOCK;
-+  uint32_t n_blocks = cols * (height / BLOCK);
++  Images images = { backend, backend_data, width, height };
++  uint32_t n_blocks = (width + BLOCK - 1) / BLOCK * (height / BLOCK);
 +  GrdRdpMotionVector candidates[MAX_VECTORS];
-+  Probe probes[MAX_PROBES];
-+  uint8_t *is_changed;
++  GrdRdpMotionProbe probes[MAX_PROBES];
++  const uint32_t *blocks;
 +  uint32_t n_probes;
 +  uint32_t n_candidates;
 +  uint32_t i;
@@ -6141,44 +7359,34 @@ index 0000000..26fc85c
 +  stats->total_blocks = n_blocks;
 +  memset (vectors, 0, n_blocks * sizeof (GrdRdpMotionVector));
 +
-+  is_changed = calloc (n_blocks, 1);
-+  if (!is_changed)
-+    return;
++  blocks = backend->get_blocks (backend_data);
++  if (!blocks)
++    return false;
 +
 +  for (i = 0; i < n_blocks; ++i)
-+    {
-+      int x = i % cols * BLOCK;
-+      int block_width = (int) width - x < BLOCK ? (int) width - x : BLOCK;
-+
-+      if (get_sad (&images, x, i / cols * BLOCK, block_width, BLOCK, 2,
-+                   0, 0, 1) > 0)
-+        {
-+          is_changed[i] = 1;
-+          ++stats->changed_blocks;
-+        }
-+    }
++    stats->changed_blocks += blocks[i] != 0;
 +
 +  if (stats->changed_blocks * MIN_CHANGE < n_blocks)
 +    {
 +      stats->changed_blocks = 0;
 +      search->n_last_vectors = 0;
-+      free (is_changed);
-+      return;
++      return true;
 +    }
 +
-+  n_probes = place_probes (&images, is_changed, n_blocks, stats->changed_blocks,
++  n_probes = place_probes (&images, blocks, n_blocks, stats->changed_blocks,
 +                           search->n_misses ? MAX_PROBES_AFTER_MISSES : MAX_PROBES,
 +                           probes);
-+  n_candidates = find_vectors (search, &images, probes, n_probes, candidates);
-+  choose_vectors (search, &images, is_changed, candidates, n_candidates,
-+                  vectors, stats);
++  if (!find_vectors (search, &images, probes, n_probes, candidates, &n_candidates) ||
++      !choose_vectors (search, &images, blocks, candidates, n_candidates,
++                       vectors, stats))
++    return false;
 +
 +  if (is_usable (stats))
 +    search->n_misses = 0;
 +  else if (is_large (stats))
 +    ++search->n_misses;
 +
-+  free (is_changed);
++  return true;
 +}
 +
 +void
@@ -6210,12 +7418,12 @@ index 0000000..26fc85c
 +      guard->changed_us = now_us;
 +    }
 +}
-diff --git a/b/src/grd-rdp-motion.h b/b/src/grd-rdp-motion.h
+diff --git a/src/grd-rdp-motion.h b/src/grd-rdp-motion.h
 new file mode 100644
-index 0000000..b3b2293
+index 0000000..e86ce7f
 --- /dev/null
 +++ b/src/grd-rdp-motion.h
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,173 @@
 +/*
 + * Copyright (C) 2026 iFreeRDP contributors
 + *
@@ -6226,7 +7434,8 @@ index 0000000..b3b2293
 + *
 + * Finds out where the content of a frame was in the frame before. The motion
 + * search of the hardware encoder misses content that moved far, like when
-+ * scrolling, and sends it again. Not thread safe.
++ * scrolling, and sends it again. The backend compares the pixels, this decides
++ * what to compare and what to make of it. Not thread safe.
 + */
 +
 +#pragma once
@@ -6275,18 +7484,110 @@ index 0000000..b3b2293
 +  int64_t changed_us;
 +} GrdRdpMotionGuard;
 +
++#define GRD_RDP_MOTION_MAX_PROBES 40
++#define GRD_RDP_MOTION_MAX_GIVEN_VECTORS (1 + GRD_RDP_MOTION_N_KEPT_VECTORS)
++#define GRD_RDP_MOTION_MAX_CANDIDATES 14
++#define GRD_RDP_MOTION_N_MARKS 6
++
++/* 32x16 pixels that are looked for in the last frame */
++typedef struct
++{
++  int32_t x;
++  int32_t y;
++  /* A probe with little detail almost matches many places */
++  uint32_t matched_sad;
++} GrdRdpMotionProbe;
++
++/* A pixel, relative to the place of a probe */
++typedef struct
++{
++  uint32_t y;
++  uint16_t x;
++  uint16_t brightness;
++} GrdRdpMotionMark;
++
 +/*
-+ * Compares two 8 bit images. width has to be a multiple of 16, height a
-+ * multiple of 32, and stride is the width. Writes one vector per block, in
-+ * raster order.
++ * Places in the last frame. The rows of the area are center_y, center_y - 1,
++ * center_y + 1, center_y - 2 and so on, and those outside of the frame are left out.
 + */
-+void grd_rdp_motion_search_run (GrdRdpMotionSearch *search,
-+                                const uint8_t      *current,
-+                                const uint8_t      *last,
-+                                uint32_t            width,
-+                                uint32_t            height,
-+                                GrdRdpMotionVector *vectors,
-+                                GrdRdpMotionStats  *stats);
++typedef struct
++{
++  int32_t min_x;
++  uint32_t n_columns;
++  int32_t center_y;
++  uint32_t n_rows;
++} GrdRdpMotionArea;
++
++typedef enum
++{
++  GRD_RDP_MOTION_LINE_NONE,
++  /* (0, -GRD_RDP_MOTION_MAX_Y) to (0, GRD_RDP_MOTION_MAX_Y) */
++  GRD_RDP_MOTION_LINE_VERTICAL,
++  /* (-GRD_RDP_MOTION_MAX_X, 0) to (GRD_RDP_MOTION_MAX_X, 0) */
++  GRD_RDP_MOTION_LINE_HORIZONTAL,
++} GrdRdpMotionLine;
++
++/*
++ * Compares the pixels of the current and the last frame. The results are valid
++ * until the next call of the same function, and NULL or false on failure.
++ */
++typedef struct
++{
++  /*
++   * For each block in raster order, the cost without motion in the lower half, which
++   * is 0 without a change, and otherwise half of the detail in the upper half
++   */
++  const uint32_t *(* get_blocks) (void *data);
++
++  /*
++   * For each probe, the sums of absolute differences with the given vectors and then
++   * those of the line, at most UINT16_MAX, which also stands for a place outside
++   */
++  const uint16_t *(* compare_probes) (void                     *data,
++                                      const GrdRdpMotionProbe  *probes,
++                                      uint32_t                  n_probes,
++                                      const GrdRdpMotionVector *given,
++                                      uint32_t                  n_given,
++                                      GrdRdpMotionLine          line);
++
++  /* For each probe, its 5th and 13th row */
++  const uint8_t *(* get_probe_rows) (void                    *data,
++                                     const GrdRdpMotionProbe *probes,
++                                     uint32_t                 n_probes);
++
++  /*
++   * The number of the first place in the area where the marks have the same
++   * brightness, and the probe and n_needed of all probes match, or UINT32_MAX
++   */
++  bool (* search_area) (void                    *data,
++                        const GrdRdpMotionProbe *probes,
++                        uint32_t                 n_probes,
++                        uint32_t                 probe,
++                        uint32_t                 n_needed,
++                        const GrdRdpMotionMark   marks[GRD_RDP_MOTION_N_MARKS],
++                        const GrdRdpMotionArea  *area,
++                        uint32_t                *place);
++
++  /*
++   * For each vector, the cost of each block, or UINT16_MAX if this is outside.
++   * Undefined for blocks without a change.
++   */
++  const uint16_t *(* get_costs) (void                     *data,
++                                 const GrdRdpMotionVector *vectors,
++                                 uint32_t                  n_vectors);
++} GrdRdpMotionBackend;
++
++/*
++ * width has to be a multiple of 16, and height a multiple of 32. Writes one
++ * vector per block, in raster order.
++ */
++bool grd_rdp_motion_search_run (GrdRdpMotionSearch        *search,
++                                const GrdRdpMotionBackend *backend,
++                                void                      *backend_data,
++                                uint32_t                   width,
++                                uint32_t                   height,
++                                GrdRdpMotionVector        *vectors,
++                                GrdRdpMotionStats         *stats);
 +
 +/*
 + * An encoder that expects hints relies on them. If large changes stay without a
@@ -6382,12 +7683,12 @@ index 7fdaed0..f96232e 100644
    g_mutex_init (&network_autodetection->consumer_mutex);
    g_mutex_init (&network_autodetection->sequence_mutex);
    g_mutex_init (&network_autodetection->bw_measure_mutex);
-diff --git a/b/src/grd-rdp-picture-memory.c b/b/src/grd-rdp-picture-memory.c
+diff --git a/src/grd-rdp-picture-memory.c b/src/grd-rdp-picture-memory.c
 new file mode 100644
-index 0000000..bde53d9
+index 0000000..82aa19e
 --- /dev/null
 +++ b/src/grd-rdp-picture-memory.c
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,139 @@
 +/*
 + * Copyright (C) 2026 iFreeRDP contributors
 + *
@@ -6404,17 +7705,6 @@ index 0000000..bde53d9
 +
 +#include "grd-rdp-picture-memory.h"
 +
-+#include <stdlib.h>
-+#include <string.h>
-+
-+#include "grd-rdp-motion.h"
-+
-+#define BLOCK GRD_RDP_MOTION_BLOCK_SIZE
-+
-+/* Every eighth row is sufficient to tell pictures apart */
-+#define FIRST_ROW 3
-+#define ROW_STEP 8
-+
 +/* Smaller changes of 1 / n of the picture are not worth to remember it again */
 +#define MIN_CHANGE 100
 +/* Larger ones show something else, and not a new state of the same */
@@ -6430,86 +7720,24 @@ index 0000000..bde53d9
 +  *memory = (GrdRdpPictureMemory) { .n_pictures = n_pictures, .current = -1 };
 +}
 +
-+void
-+grd_rdp_picture_memory_clear (GrdRdpPictureMemory *memory)
-+{
-+  int i;
-+
-+  for (i = 0; i < memory->n_pictures; ++i)
-+    free (memory->pictures[i].luma);
-+
-+  grd_rdp_picture_memory_init (memory, memory->n_pictures);
-+}
-+
-+static uint32_t
-+count_changed_blocks (const uint8_t *a,
-+                      const uint8_t *b,
-+                      uint32_t       width,
-+                      uint32_t       height,
-+                      uint32_t       limit)
-+{
-+  uint32_t n_changed = 0;
-+  uint32_t x, y, row;
-+
-+  for (y = 0; y < height && n_changed < limit; y += BLOCK)
-+    {
-+      for (x = 0; x < width; x += BLOCK)
-+        {
-+          uint32_t block_width = width - x < BLOCK ? width - x : BLOCK;
-+
-+          for (row = y + FIRST_ROW; row < y + BLOCK; row += ROW_STEP)
-+            {
-+              size_t offset = (size_t) row * width + x;
-+
-+              if (memcmp (a + offset, b + offset, block_width))
-+                {
-+                  ++n_changed;
-+                  break;
-+                }
-+            }
-+        }
-+    }
-+
-+  return n_changed;
-+}
-+
-+static int
-+find_most_similar (const GrdRdpPictureMemory *memory,
-+                   const uint8_t             *luma,
-+                   uint32_t                   width,
-+                   uint32_t                   height,
-+                   uint32_t                   limit)
++int
++grd_rdp_picture_memory_find (const GrdRdpPictureMemory *memory,
++                             const uint32_t            *n_changed_blocks,
++                             uint32_t                   limit)
 +{
 +  int found = -1;
 +  int i;
 +
 +  for (i = 0; i < memory->n_pictures; ++i)
 +    {
-+      uint32_t n_changed;
-+
-+      if (!memory->pictures[i].luma)
-+        continue;
-+
-+      n_changed = count_changed_blocks (memory->pictures[i].luma, luma,
-+                                        width, height, limit);
-+      if (n_changed < limit)
++      if (memory->pictures[i].is_used && n_changed_blocks[i] < limit)
 +        {
-+          limit = n_changed;
++          limit = n_changed_blocks[i];
 +          found = i;
 +        }
 +    }
 +
 +  return found;
-+}
-+
-+int
-+grd_rdp_picture_memory_find (const GrdRdpPictureMemory *memory,
-+                             const uint8_t             *luma,
-+                             uint32_t                   width,
-+                             uint32_t                   height,
-+                             uint32_t                   max_changed_blocks)
-+{
-+  return find_most_similar (memory, luma, width, height, max_changed_blocks);
 +}
 +
 +void
@@ -6546,7 +7774,7 @@ index 0000000..bde53d9
 +
 +  for (i = 0; i < memory->n_pictures; ++i)
 +    {
-+      if (!memory->pictures[i].luma)
++      if (!memory->pictures[i].is_used)
 +        return i;
 +
 +      if (memory->pictures[i].seen_us < memory->pictures[found].seen_us)
@@ -6556,22 +7784,24 @@ index 0000000..bde53d9
 +  return found;
 +}
 +
++bool
++grd_rdp_picture_memory_may_store (const GrdRdpPictureMemory *memory,
++                                  int64_t                    now_us)
++{
++  return !memory->is_known &&
++         (!memory->stored_us || now_us - memory->stored_us >= MIN_STORE_INTERVAL_US);
++}
++
 +int
 +grd_rdp_picture_memory_choose_place (GrdRdpPictureMemory *memory,
 +                                     int64_t              now_us,
-+                                     const uint8_t       *luma,
-+                                     uint32_t             width,
-+                                     uint32_t             height)
++                                     const uint32_t      *n_changed_blocks,
++                                     uint32_t             total_blocks)
 +{
-+  uint32_t n_blocks = (width + BLOCK - 1) / BLOCK * (height / BLOCK);
 +  int similar;
 +
-+  if (memory->is_known ||
-+      (memory->stored_us && now_us - memory->stored_us < MIN_STORE_INTERVAL_US))
-+    return -1;
-+
-+  similar = find_most_similar (memory, luma, width, height,
-+                               n_blocks / MIN_CHANGE + 1);
++  similar = grd_rdp_picture_memory_find (memory, n_changed_blocks,
++                                         total_blocks / MIN_CHANGE + 1);
 +  if (similar >= 0)
 +    {
 +      memory->pictures[similar].seen_us = now_us;
@@ -6587,33 +7817,23 @@ index 0000000..bde53d9
 +}
 +
 +void
-+grd_rdp_picture_memory_store (GrdRdpPictureMemory *memory,
-+                              int64_t              now_us,
-+                              int                  place,
-+                              const uint8_t       *luma,
-+                              uint32_t             width,
-+                              uint32_t             height)
++grd_rdp_picture_memory_note_stored (GrdRdpPictureMemory *memory,
++                                    int64_t              now_us,
++                                    int                  place)
 +{
-+  GrdRdpRememberedPicture *picture = &memory->pictures[place];
-+
-+  if (!picture->luma)
-+    picture->luma = malloc ((size_t) width * height);
-+  if (!picture->luma)
-+    return;
-+
-+  memcpy (picture->luma, luma, (size_t) width * height);
-+  picture->seen_us = now_us;
++  memory->pictures[place].is_used = true;
++  memory->pictures[place].seen_us = now_us;
 +
 +  memory->current = place;
 +  memory->is_known = true;
 +  memory->stored_us = now_us;
 +}
-diff --git a/b/src/grd-rdp-picture-memory.h b/b/src/grd-rdp-picture-memory.h
+diff --git a/src/grd-rdp-picture-memory.h b/src/grd-rdp-picture-memory.h
 new file mode 100644
-index 0000000..319a398
+index 0000000..13329cd
 --- /dev/null
 +++ b/src/grd-rdp-picture-memory.h
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,80 @@
 +/*
 + * Copyright (C) 2026 iFreeRDP contributors
 + *
@@ -6635,15 +7855,14 @@ index 0000000..319a398
 +
 +typedef struct
 +{
-+  /* Brightness, NULL while there is no picture */
-+  uint8_t *luma;
++  bool is_used;
 +  /* When it was on the screen last */
 +  int64_t seen_us;
 +} GrdRdpRememberedPicture;
 +
 +/*
-+ * Copies of the pictures that the encoder keeps as reference frames. When a
-+ * window or menu closes, what appears was often visible before.
++ * The pictures that the encoder keeps as reference frames. When a window or menu
++ * closes, what appears was often visible before.
 + */
 +typedef struct
 +{
@@ -6659,18 +7878,14 @@ index 0000000..319a398
 +void grd_rdp_picture_memory_init (GrdRdpPictureMemory *memory,
 +                                  int                  n_pictures);
 +
-+void grd_rdp_picture_memory_clear (GrdRdpPictureMemory *memory);
-+
 +/*
 + * The remembered picture that is most similar, or -1 if there is none with less
-+ * than max_changed_blocks different blocks. The size of a block is the one of
-+ * the motion search, and the same requirements for the size of a picture apply.
++ * than limit different blocks. n_changed_blocks has the number of blocks for each
++ * picture, that differ from the current one.
 + */
 +int grd_rdp_picture_memory_find (const GrdRdpPictureMemory *memory,
-+                                 const uint8_t             *luma,
-+                                 uint32_t                   width,
-+                                 uint32_t                   height,
-+                                 uint32_t                   max_changed_blocks);
++                                 const uint32_t            *n_changed_blocks,
++                                 uint32_t                   limit);
 +
 +/*
 + * Reports how the visible picture changed. new_blocks could neither be found in
@@ -6683,19 +7898,22 @@ index 0000000..319a398
 +                                         uint32_t             new_blocks,
 +                                         uint32_t             total_blocks);
 +
-+/* Where to remember a picture that is likely to stay for a while, or -1 */
++/* Whether the current picture is a new one, and the last one is not too recent */
++bool grd_rdp_picture_memory_may_store (const GrdRdpPictureMemory *memory,
++                                       int64_t                    now_us);
++
++/*
++ * Where to remember a picture that is likely to stay for a while, or -1. It has to
++ * be one that may be stored. n_changed_blocks is the same as above.
++ */
 +int grd_rdp_picture_memory_choose_place (GrdRdpPictureMemory *memory,
 +                                         int64_t              now_us,
-+                                         const uint8_t       *luma,
-+                                         uint32_t             width,
-+                                         uint32_t             height);
++                                         const uint32_t      *n_changed_blocks,
++                                         uint32_t             total_blocks);
 +
-+void grd_rdp_picture_memory_store (GrdRdpPictureMemory *memory,
-+                                   int64_t              now_us,
-+                                   int                  place,
-+                                   const uint8_t       *luma,
-+                                   uint32_t             width,
-+                                   uint32_t             height);
++void grd_rdp_picture_memory_note_stored (GrdRdpPictureMemory *memory,
++                                         int64_t              now_us,
++                                         int                  place);
 diff --git a/src/grd-rdp-pipewire-stream.c b/src/grd-rdp-pipewire-stream.c
 index eae08d0..f67da24 100644
 --- a/src/grd-rdp-pipewire-stream.c
@@ -7213,6 +8431,20 @@ index daa9f89..b8d4dba 100644
                                       GrdRdpVirtualMonitor *virtual_monitor);
 +
 +uint32_t grd_rdp_pipewire_stream_get_max_frame_rate (GrdRdpPipeWireStream *stream);
+diff --git a/src/grd-rdp-server.c b/src/grd-rdp-server.c
+index 2180126..400b6cf 100644
+--- a/src/grd-rdp-server.c
++++ b/src/grd-rdp-server.c
+@@ -185,8 +185,7 @@ on_session_post_connect (GrdSessionRdp *session_rdp,
+ 
+   grd_dbus_remote_desktop_rdp_server_emit_new_connection (rdp_server_iface);
+ 
+-  if (runtime_mode == GRD_RUNTIME_MODE_HANDOVER ||
+-      runtime_mode == GRD_RUNTIME_MODE_HEADLESS)
++  if (runtime_mode != GRD_RUNTIME_MODE_SYSTEM)
+     {
+       g_list_foreach (rdp_server->sessions,
+                       (GFunc) maybe_stop_session,
 diff --git a/src/grd-rdp-surface-renderer.c b/src/grd-rdp-surface-renderer.c
 index 525965e..84fcb63 100644
 --- a/src/grd-rdp-surface-renderer.c
@@ -7963,10 +9195,30 @@ index 458bf3a..907286e 100644
  };
  
 diff --git a/src/grd-session-rdp.c b/src/grd-session-rdp.c
-index f3ba720..c629ba3 100644
+index f3ba720..49f5ea9 100644
 --- a/src/grd-session-rdp.c
 +++ b/src/grd-session-rdp.c
-@@ -101,6 +101,7 @@ struct _GrdSessionRdp
+@@ -30,6 +30,8 @@
+ #include <glib-unix.h>
+ #include <krb5.h>
+ #include <linux/input-event-codes.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
+ #include <pwd.h>
+ #include <xkbcommon/xkbcommon.h>
+ 
+@@ -61,6 +63,10 @@
+ #define DISCRETE_SCROLL_STEP 10.0
+ #define ELEMENT_TYPE_CERTIFICATE 32
+ 
++#define ACK_TIMEOUT_MS (60 * 1000)
++#define ACK_TIMEOUT_STOPPING_MS 1000
++#define MAX_RETRANSMIT_INTERVAL_MS 1000
++
+ enum
+ {
+   POST_CONNECTED,
+@@ -101,6 +107,7 @@ struct _GrdSessionRdp
    GMutex rdp_flags_mutex;
    RdpPeerFlag rdp_flags;
  
@@ -7974,7 +9226,7 @@ index f3ba720..c629ba3 100644
    GThread *socket_thread;
    HANDLE stop_event;
  
-@@ -180,6 +181,12 @@ grd_session_rdp_get_screen_share_mode (GrdSessionRdp *session_rdp)
+@@ -180,12 +187,30 @@ grd_session_rdp_get_screen_share_mode (GrdSessionRdp *session_rdp)
    return session_rdp->screen_share_mode;
  }
  
@@ -7987,7 +9239,25 @@ index f3ba720..c629ba3 100644
  GSocketConnection *
  grd_session_rdp_get_socket_connection (GrdSessionRdp *session_rdp)
  {
-@@ -622,6 +629,12 @@ rdp_input_mouse_event (rdpInput *rdp_input,
+   return session_rdp->connection;
+ }
+ 
++static void
++set_tcp_option (GrdSessionRdp *session_rdp,
++                int            option,
++                int            value)
++{
++  GSocket *socket = g_socket_connection_get_socket (session_rdp->connection);
++  g_autoptr (GError) error = NULL;
++
++  if (!g_socket_set_option (socket, IPPROTO_TCP, option, value, &error))
++    g_warning ("[RDP] Failed to set TCP option %d: %s", option, error->message);
++}
++
+ static gboolean
+ is_rdp_peer_flag_set (GrdSessionRdp *session_rdp,
+                       RdpPeerFlag    flag)
+@@ -622,6 +647,12 @@ rdp_input_mouse_event (rdpInput *rdp_input,
        session_rdp->is_view_only)
      return TRUE;
  
@@ -8000,7 +9270,7 @@ index f3ba720..c629ba3 100644
    if (!(flags & PTR_FLAGS_WHEEL) && !(flags & PTR_FLAGS_HWHEEL) &&
        grd_rdp_layout_manager_transform_position (session_rdp->layout_manager,
                                                   x, y,
-@@ -658,7 +671,11 @@ rdp_input_mouse_event (rdpInput *rdp_input,
+@@ -658,7 +689,11 @@ rdp_input_mouse_event (rdpInput *rdp_input,
        ++axis_value;
      }
  
@@ -8013,7 +9283,36 @@ index f3ba720..c629ba3 100644
    if (flags & PTR_FLAGS_WHEEL_NEGATIVE)
      axis_step = -axis_step;
  
-@@ -1741,6 +1758,7 @@ socket_thread_func (gpointer data)
+@@ -1363,10 +1398,12 @@ notify_post_connected (gpointer user_data)
+ 
+   grd_rdp_session_metrics_notify_phase_completion (session_rdp->session_metrics,
+                                                    GRD_RDP_PHASE_POST_CONNECT);
+-  if (grd_context_get_runtime_mode (grd_context) != GRD_RUNTIME_MODE_SYSTEM)
+-    grd_session_start (GRD_SESSION (session_rdp));
+ 
++  /* Stops other sessions, whose virtual monitors must be gone before */
+   g_signal_emit (session_rdp, signals[POST_CONNECTED], 0);
++
++  if (grd_context_get_runtime_mode (grd_context) != GRD_RUNTIME_MODE_SYSTEM)
++    grd_session_start (GRD_SESSION (session_rdp));
+ }
+ 
+ static BOOL
+@@ -1441,6 +1478,13 @@ rdp_peer_post_connect (freerdp_peer *peer)
+         GRD_RDP_NW_AUTODETECT_RTT_CONSUMER_RDPGFX);
+     }
+ 
++  /*
++   * Mobile networks are often gone for longer than the 9 seconds that
++   * libfreerdp allows, and should work again as soon as they are back
++   */
++  set_tcp_option (session_rdp, TCP_USER_TIMEOUT, ACK_TIMEOUT_MS);
++  set_tcp_option (session_rdp, TCP_RTO_MAX_MS, MAX_RETRANSMIT_INTERVAL_MS);
++
+   set_rdp_peer_flag (session_rdp, RDP_PEER_ACTIVATED);
+ 
+   g_mutex_lock (&session_rdp->notify_post_connected_mutex);
+@@ -1741,6 +1785,7 @@ socket_thread_func (gpointer data)
    RdpPeerContext *rdp_peer_context;
    HANDLE vcm;
    HANDLE channel_event;
@@ -8021,7 +9320,7 @@ index f3ba720..c629ba3 100644
    HANDLE events[32] = {};
    uint32_t n_events;
    uint32_t n_freerdp_handles;
-@@ -1779,7 +1797,7 @@ socket_thread_func (gpointer data)
+@@ -1779,7 +1824,7 @@ socket_thread_func (gpointer data)
          }
        n_events += n_freerdp_handles;
  
@@ -8030,7 +9329,7 @@ index f3ba720..c629ba3 100644
  
        if (session_rdp->session_should_stop)
          break;
-@@ -1849,13 +1867,26 @@ socket_thread_func (gpointer data)
+@@ -1849,13 +1894,26 @@ socket_thread_func (gpointer data)
                                                           0) == WAIT_OBJECT_0;
          }
  
@@ -8060,6 +9359,16 @@ index f3ba720..c629ba3 100644
  
        if (pending_bw_measure_stop)
          grd_rdp_network_autodetection_bw_measure_stop (network_autodetection);
+@@ -1951,6 +2009,9 @@ grd_session_rdp_stop (GrdSession *session)
+ 
+   g_debug ("Stopping RDP session");
+ 
++  /* Don't wait for a client that is gone */
++  set_tcp_option (session_rdp, TCP_USER_TIMEOUT, ACK_TIMEOUT_STOPPING_MS);
++
+   unset_rdp_peer_flag (session_rdp, RDP_PEER_ACTIVATED);
+   session_rdp->session_should_stop = TRUE;
+   SetEvent (session_rdp->stop_event);
 diff --git a/src/grd-session-rdp.h b/src/grd-session-rdp.h
 index 4f0a6fc..7738921 100644
 --- a/src/grd-session-rdp.h
@@ -8072,7 +9381,7 @@ index 4f0a6fc..7738921 100644
 +
  GSocketConnection *grd_session_rdp_get_socket_connection (GrdSessionRdp *session_rdp);
 diff --git a/src/meson.build b/src/meson.build
-index e38098e..f4b4488 100644
+index e38098e..f66bead 100644
 --- a/src/meson.build
 +++ b/src/meson.build
 @@ -86,6 +86,7 @@ daemon_sources = files([
@@ -8083,12 +9392,14 @@ index e38098e..f4b4488 100644
      'grd-avc-frame-info.c',
      'grd-avc-frame-info.h',
      'grd-bitstream.c',
-@@ -175,6 +176,12 @@ if have_rdp
+@@ -175,6 +176,14 @@ if have_rdp
      'grd-rdp-event-queue.h',
      'grd-rdp-frame.c',
      'grd-rdp-frame.h',
 +    'grd-rdp-frame-governor.c',
 +    'grd-rdp-frame-governor.h',
++    'grd-rdp-motion-cuda.c',
++    'grd-rdp-motion-cuda.h',
 +    'grd-rdp-motion.c',
 +    'grd-rdp-motion.h',
 +    'grd-rdp-picture-memory.c',

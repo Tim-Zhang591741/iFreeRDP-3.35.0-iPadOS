@@ -1,6 +1,6 @@
 """抽取真实的编码函数，用假 CUDA 和 NVENC 接口核对：每帧提示的位置与数量符合编码器要求，参考的是上一次编码的画面，编码失败时不丢参考；画面记忆存入和取用的编号与编码器保留的画面一致。"""
 import subprocess as sp,sys,tempfile
-src=open(sys.argv[1]).read();d=sys.argv[2]
+src=open(sys.argv[1]).read();d=sys.argv[2];HERE='/work/test'
 def fn(n):
     k=src.index('\n'+n+' (');return src[src.rfind('\n',0,k)+1:src.index('\n}\n',k)+3]
 k=src.index('typedef struct _NvEncEncodeSession');struct=src[k:src.index('} NvEncEncodeSession;',k)+22]
@@ -10,22 +10,20 @@ code=r"""
 #include <stdio.h>
 #include <string.h>
 #include <ffnvcodec/dynlink_loader.h>
-#include "grd-rdp-motion.h"
-#include "grd-rdp-picture-memory.h"
+#include "motion-cpu.h"
 #define MIN_NEW_CONTENT 20
 #define MIN_MEMORY_GAIN 3
 #define SUPERBLOCK_SIZE 64
 #define HINTS_PER_SUPERBLOCK 4
 #define MAX_SUPERBLOCK_MVX 4092
-typedef struct _GrdHwAccelNvidia{CudaFunctions*cuda_funcs;NV_ENCODE_API_FUNCTION_LIST nvenc_api;CUfunction cu_bgrx_to_yuv420,cu_bgrx_to_yuv420_10bit;GHashTable*encode_sessions;}GrdHwAccelNvidia;
+typedef struct _GrdHwAccelNvidia{CudaFunctions*cuda_funcs;NV_ENCODE_API_FUNCTION_LIST nvenc_api;CUfunction cu_bgrx_to_yuv420,cu_bgrx_to_yuv420_10bit;CUmodule cu_module_motion_utils;GrdRdpMotionCudaKernels motion_kernels;GHashTable*encode_sessions;}GrdHwAccelNvidia;
 """+enums+struct+r"""
 static uint32_t grd_get_aligned_size(uint32_t s,uint32_t a){return s+(s%a?a-s%a:0);}
 static const char*get_cuda_error_string(GrdHwAccelNvidia*h,CUresult r){return"mock";}static const char*get_last_nvenc_error_string(GrdHwAccelNvidia*h,void*e){return"mock";}
 static gboolean grd_hwaccel_nvidia_alloc_mem(GrdHwAccelNvidia*h,CUdeviceptr*p,size_t n){*p=(CUdeviceptr)g_malloc0(n);return TRUE;}
-static CUresult CUDAAPI ha(void**p,size_t n,unsigned f){*p=g_malloc0(n);return 0;}
-static uint8_t*frame;static int launches,ten;static uint32_t W,H;static gboolean may;static int copies,fail_enc,err_cap,encodes;static int32_t shift;static int hevc;static gboolean want_hints;
+static uint8_t*frame;static int launches,ten;static uint32_t W,H;static gboolean may;static int fail_enc,err_cap,encodes;static int32_t shift;static int hevc;static gboolean want_hints;
 static CUresult CUDAAPI launch(CUfunction f,unsigned a,unsigned b,unsigned c,unsigned d,unsigned e,unsigned g,unsigned s,CUstream st,void**args,void**x){launches++;if(f==(CUfunction)2){uint16_t*q=(void*)*(CUdeviceptr*)args[0];for(uint32_t k=0;k<W*H;k++)q[k]=frame[k]<<8;}else memcpy((void*)*(CUdeviceptr*)args[0],frame,W*H);return 0;}
-static CUresult CUDAAPI dtoh(void*d,CUdeviceptr s,size_t n,CUstream st){copies++;g_assert(n==W*H);memcpy(d,(void*)s,n);return 0;}static CUresult CUDAAPI sync_(CUstream s){return 0;}
+static CUresult CUDAAPI sync_(CUstream s){return 0;}
 static NVENCSTATUS rr(void*e,NV_ENC_REGISTER_RESOURCE*r){g_assert(r->width==W&&r->height==H&&r->pitch==(W<<ten)&&r->bufferFormat==(ten?NV_ENC_BUFFER_FORMAT_YUV420_10BIT:NV_ENC_BUFFER_FORMAT_NV12));const uint8_t*px=r->resourceToRegister;for(uint32_t k=0;k<W*H;k+=97)g_assert((ten?((const uint16_t*)px)[k]>>8:px[k])==frame[k]);r->registeredResource=e;return 0;}static NVENCSTATUS mp(void*e,NV_ENC_MAP_INPUT_RESOURCE*m){m->mappedResource=e;m->mappedBufferFmt=ten?NV_ENC_BUFFER_FORMAT_YUV420_10BIT:NV_ENC_BUFFER_FORMAT_NV12;return 0;}static NVENCSTATUS un(void*e,void*p){return 0;}
 static NVENCSTATUS enc(void*e,NV_ENC_PIC_PARAMS*p){encodes++;g_assert(p->inputPitch==(W<<ten)&&p->bufferFmt==(ten?NV_ENC_BUFFER_FORMAT_YUV420_10BIT:NV_ENC_BUFFER_FORMAT_NV12));if(fail_enc)return 8;
  if(!want_hints){g_assert(!p->meExternalHints&&!p->meExternalSbHints&&!p->meSbHintsCount&&!p->meHintCountsPerBlock[0].numCandsPerSb&&!p->meHintCountsPerBlock[0].numCandsPerBlk16x16);return 0;}
@@ -67,20 +65,20 @@ static void memory_test(GrdHwAccelNvidia*h,GrdNvencCodec codec){ltr_codec=codec;
  page(4,0);GO(FALSE);g_assert(used==four);for(int k=0;k<5;k++){GO(TRUE);}page(4+places,0);GO(FALSE);g_assert(used<0);GO(TRUE);g_assert(marked==five);page(4,0);GO(FALSE);g_assert(used==four);puts("PASS: 满了以后丢最久没出现在屏幕上的");
  page(1,96);GO(FALSE);g_assert(used<0);GO(TRUE);
  page(4+places,0);use_memory=FALSE;GO(FALSE);g_assert(used<0);page(1,96);GO(FALSE);g_assert(used<0);use_memory=TRUE;puts("PASS: 开关关闭时不取用");
- gint64 t=g_get_monotonic_time();for(int k=0;k<20;k++){page(30+k,0);}gint64 draw_us=g_get_monotonic_time()-t;t=g_get_monotonic_time();for(int k=0;k<20;k++){page(30+k,0);GO(FALSE);}printf("note 全屏换新画面时每帧检测 %.2f ms\n",(g_get_monotonic_time()-t-draw_us)/20000.);
- grd_rdp_picture_memory_clear(&s.memory);}
-int main(void){CudaFunctions cf={.cuMemHostAlloc=ha,.cuLaunchKernel=launch,.cuMemcpyDtoHAsync=dtoh,.cuStreamSynchronize=sync_};GrdHwAccelNvidia h={.cuda_funcs=&cf,.cu_bgrx_to_yuv420=(CUfunction)1,.cu_bgrx_to_yuv420_10bit=(CUfunction)2};NV_ENCODE_API_FUNCTION_LIST*f=&h.nvenc_api;f->nvEncRegisterResource=rr;f->nvEncMapInputResource=mp;f->nvEncUnmapInputResource=(void*)un;f->nvEncUnregisterResource=(void*)un;f->nvEncEncodePicture=enc;h.encode_sessions=g_hash_table_new(NULL,NULL);
+ for(int k=0;k<20;k++){page(30+k,0);GO(FALSE);}
+ grd_rdp_motion_cuda_free(s.motion_cuda);}
+int main(void){CudaFunctions cf={.cuLaunchKernel=launch,.cuStreamSynchronize=sync_};GrdHwAccelNvidia h={.cuda_funcs=&cf,.cu_module_motion_utils=(CUmodule)1,.cu_bgrx_to_yuv420=(CUfunction)1,.cu_bgrx_to_yuv420_10bit=(CUfunction)2};NV_ENCODE_API_FUNCTION_LIST*f=&h.nvenc_api;f->nvEncRegisterResource=rr;f->nvEncMapInputResource=mp;f->nvEncUnmapInputResource=(void*)un;f->nvEncUnregisterResource=(void*)un;f->nvEncEncodePicture=enc;h.encode_sessions=g_hash_table_new(NULL,NULL);
  const int size[][2]={{2752,2112},{1936,1088},{1360,768}};
  for(int q=0;q<3;q++)for(int c=0;c<4;c++)for(int m=0;m<3;m++){W=size[q][0];H=size[q][1];hevc=MIN(c,2);ten=c==3;launches=0;want_hints=m==2;frame=g_malloc0(W*H);CUdeviceptr nv12=0;NvEncEncodeSession s={.encode_width=W,.encode_height=H,.codec=c>1?GRD_NVENC_CODEC_AV1+c-2:c?GRD_NVENC_CODEC_HEVC:GRD_NVENC_CODEC_H264};int dummy;s.encoder=&dummy;
-  g_hash_table_insert(h.encode_sessions,GUINT_TO_POINTER(1),&s);if(m)g_assert(prepare_motion_search(&h,&s,m));copies=0;GrdNvencMotionInfo i;
+  g_hash_table_insert(h.encode_sessions,GUINT_TO_POINTER(1),&s);if(m)g_assert(prepare_motion_search(&h,&s,m));motion_cpu_frames=0;GrdNvencMotionInfo i;
 #define ENC (grd_hwaccel_nvidia_avc420_prepare_bgrx_frame(&h,1,1,&nv12,W,H,W,H,TRUE,0)&&grd_hwaccel_nvidia_avc420_encode_frame(&h,1,nv12,may))
 #define DONE s.mapped_resource=NULL;s.registered_resource=NULL;grd_hwaccel_nvidia_get_motion_info(&h,1,&i)
   int off=0;draw(0);shift=0;g_assert(ENC);DONE;g_assert(!i.stats.changed_blocks&&i.has_hints==(m==2));
   const int v[]={130,-61,31,300,0};for(int k=0;k<5;k++){shift=v[k];off+=v[k]+1000*0;draw(off+5000);if(!k){shift=0;/* 首个大跳变，不要求命中 */want_hints=0;NVENCSTATUS(*keep)(void*,NV_ENC_PIC_PARAMS*)=f->nvEncEncodePicture;f->nvEncEncodePicture=(void*)un;g_assert(ENC);DONE;f->nvEncEncodePicture=keep;want_hints=m==2;continue;}
    if(k==2){/* 编码失败一次后重试，仍以上一次成功编码的画面为参考 */fail_enc=1;g_assert(!ENC);fail_enc=0;s.mapped_resource=NULL;s.registered_resource=NULL;}
    g_assert(ENC);DONE;if(m){if(i.stats.main_vector.y!=v[k])printf("%ux%u k=%d 期望 %d 得到 %d,%d 变化 %u 匹配 %u\n",W,H,k,v[k],i.stats.main_vector.x,i.stats.main_vector.y,i.stats.changed_blocks,i.stats.matched_blocks);g_assert(i.stats.main_vector.y==v[k]&&!i.stats.main_vector.x);if(v[k])g_assert(i.stats.matched_blocks>i.stats.changed_blocks/2&&!i.moved_x&&i.moved_width==W/2/32*32&&i.moved_height>=H-ABS(v[k])-64&&i.moved_y+i.moved_height<=H);else g_assert(!i.moved_height);}}
-  g_assert(copies==(m?7:0)&&launches==7<<ten);g_hash_table_remove_all(h.encode_sessions);g_free((void*)nv12);g_free(frame);for(int k=0;k<2;k++)g_free(s.luma[k]);g_free(s.motion_vectors);g_free(s.motion_hints);g_free(s.superblock_hints);}
- puts("PASS: H.264 每 16×16、HEVC 每 32×32、AV1 每 64×64 四条提示（四分之一像素），三种尺寸位置都对；不动的区域为零；关闭时不下载画面");puts("PASS: 编码失败重试后参考仍正确");memory_test(&h,GRD_NVENC_CODEC_HEVC);g_hash_table_remove_all(h.encode_sessions);memory_test(&h,GRD_NVENC_CODEC_AV1);g_hash_table_remove_all(h.encode_sessions);memory_test(&h,GRD_NVENC_CODEC_AV1_10BIT);puts("PASS: 10 位时编码器收到 10 位画面，滚动检测和画面记忆的结果与 8 位相同");return 0;}
+  g_assert(motion_cpu_frames==(m?7:0)&&launches==7<<ten);g_hash_table_remove_all(h.encode_sessions);g_free((void*)nv12);g_free(frame);if(s.motion_cuda)grd_rdp_motion_cuda_free(s.motion_cuda);g_free(s.motion_vectors);g_free(s.motion_hints);g_free(s.superblock_hints);}
+ puts("PASS: H.264 每 16×16、HEVC 每 32×32、AV1 每 64×64 四条提示（四分之一像素），三种尺寸位置都对；不动的区域为零；关闭时不检测");puts("PASS: 编码失败重试后参考仍正确");memory_test(&h,GRD_NVENC_CODEC_HEVC);g_hash_table_remove_all(h.encode_sessions);memory_test(&h,GRD_NVENC_CODEC_AV1);g_hash_table_remove_all(h.encode_sessions);memory_test(&h,GRD_NVENC_CODEC_AV1_10BIT);puts("PASS: 10 位时编码器收到 10 位画面，滚动检测和画面记忆的结果与 8 位相同");return 0;}
 """
 with tempfile.TemporaryDirectory() as t:
-    sp.run(['gcc','-O1','-I/work/t','-I'+d,'-Wall','-Wno-unused','-fsanitize=undefined','-fsanitize-trap=undefined','-o',t+'/t','-x','c','-',d+'/grd-rdp-motion.c',d+'/grd-rdp-picture-memory.c',*sp.check_output(['pkg-config','--cflags','--libs','gio-2.0','ffnvcodec'],text=True).split()],input=code,text=True,check=True);sys.exit(sp.run([t+'/t']).returncode)
+    sp.run(['gcc','-O2','-I/work/t','-I'+d,'-I'+HERE,'-Wall','-Wno-unused','-fsanitize=undefined','-fsanitize-trap=undefined','-o',t+'/t','-x','c','-',HERE+'/motion-cpu.c',d+'/grd-rdp-motion.c',d+'/grd-rdp-picture-memory.c',*sp.check_output(['pkg-config','--cflags','--libs','gio-2.0','ffnvcodec'],text=True).split()],input=code,text=True,check=True);sys.exit(sp.run([t+'/t']).returncode)

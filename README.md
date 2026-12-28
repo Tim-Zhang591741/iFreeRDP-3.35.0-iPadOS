@@ -25,13 +25,25 @@ A matching `gnome-remote-desktop` (the patch is in [`server/`](server/README.md)
 
 When something on the computer moves the pointer, the server sends the new position. The app can not move the pointer of iPadOS, so the remote pointer continues from its own place, up to twice as fast or half as fast as the trackpad until both are at the same place again.
 
-On iPadOS 18 and later, the app also asks the system to show each move one screen refresh earlier. It only does so while the pointer moves, because this takes more power. Pictures of the desktop are shown as before.
+On iPadOS 18 and later, the app also asks the system to show each move one screen refresh earlier. It only does so while the pointer moves, because this takes more power. Pictures of the desktop are shown as before, unless **Early Display (Beta)** is on.
 
 While a window is dragged, it follows the pointer with the delay of the connection.
 
 When the RDPEI channel opens, direct finger contacts go to the remote OS. Try one-finger scrolling and two-finger pinch in a touch-aware application. Three-finger tap is reserved for showing and hiding the session menu. Stats shows `RDPEI` for an open channel or `Mouse` for the original gesture fallback. This indicator does not confirm that an application recognizes a particular gesture.
 
-To roll back, install an older build over the current one: V6.5 is commit `d41e106`, V6.4 is commit `901f2f0`, V6.1 is commit `4f328cb`, V5.2 is commit `34cc00f`, V4 is `d07ae90`, V2 is commit `2e8e9de`, the first native-touch build is `771d57a`.
+## Network outages and other apps
+
+The session goes on after a network outage of up to 60 seconds. When nothing arrives for 3 seconds, the app shows **Waiting for Network**. The matching server sends again every second, so the first picture is usually back within a second after the network. The app connects again by itself if
+
+- iPadOS has another address now, for example after a change from Wi-Fi to mobile data,
+- the outage was longer than 8 seconds and what the app sends does not arrive 1.5 seconds after the first data has come back, because iPadOS waits longer and longer before it sends again,
+- nothing has arrived for 65 seconds.
+
+Outages are only noticed with servers that measure the round trip time all the time, as `gnome-remote-desktop` does.
+
+In another app or with the screen locked, the session goes on for up to 10 minutes. The server sends no pictures in that time. The app plays silence, because iPadOS suspends apps without sound; the sound of other apps goes on, and so does the sound of the remote desktop. iPadOS may still suspend the app. In that case, and after 10 minutes, it connects again on return.
+
+To roll back, install an older build over the current one: V6.6 is commit `661e3ae`, V6.5 is commit `d41e106`, V6.4 is commit `901f2f0`, V6.1 is commit `4f328cb`, V5.2 is commit `34cc00f`, V4 is `d07ae90`, V2 is commit `2e8e9de`, the first native-touch build is `771d57a`.
 
 ## Key Features & Customizations
 
@@ -50,6 +62,7 @@ To roll back, install an older build over the current one: V6.5 is commit `d41e1
    - Supports full `2752×2064` native Retina resolution both automatically (`Automatic` + dynamic `/disp` resize on rotation) and via explicit `2752x2064` / `2732x2048` / `2420x1668` / `2388x1668` presets.
    - Enables `60–120Hz` ProMotion `CADisplayLink` frame delivery.
    - **Instant Scrolling (Beta)**, off by default in the advanced bookmark settings, moves scrolled content before the picture from the server arrives and corrects it afterwards. It needs a server that reports how far the content moved.
+   - **Early Display (Beta)**, off by default in the same place, shows pictures one screen refresh earlier. Scrolling reacts faster, but there are fewer pictures per second, and typing can get slightly slower. It needs iPadOS 18.
    - **Microphone**, off by default in the same place, lets the remote desktop record from the iPad.
 3. **First-Test Live Diagnostics HUD**:
    - Open the session menu (shown and hidden with a 3-finger tap) and tap the **speedometer** icon to display a non-interactive pass-through HUD showing:

@@ -2,9 +2,14 @@
 
 用 iPad 远程操作一台 Fedora 笔记本。两端都改过：iPad 端是改过的 FreeRDP 3.35.0，服务端是改过的 gnome-remote-desktop 51.0。
 
-**当前基线（2026-12-26 装机）：iPad 端 V6.5 + 服务端基线版。** 服务端基线版的功能、画质和流量与 V6.5 相同，去掉了各版留下的开关和逐级回退，并修正了换编码器时可能崩溃的问题。以后的改动都从这里开始，也都和它比较。
+**当前基线（2026-12-26 装机）：iPad 端 V6.5 + 服务端显卡检测版。** 服务端的功能、画质和流量与 V6.5 相同，去掉了各版留下的开关和逐级回退，修正了换编码器时可能崩溃的问题，并把滚动位移检测放到显卡上做。
 
-本分支是 iPad 端 V6.6：在 V6.5 上加了指针提前一次刷新显示，并把连接时的窗口换成系统玻璃样式。V6.6 还没有在真机上验证。
+**本分支是 V7，两端都有改动，还没有在真机上验证：**
+
+- 网络中断 60 秒内恢复，不用重新连接（[4.3](#43-发送和网络)）。两端都要更新才完整。
+- 切到别的应用或锁屏，10 分钟内会话继续（[4.4](#44-ipad-端)）。
+- 高级设置里新增 Early Display (Beta)，默认关闭（[4.4](#44-ipad-端)）。
+- 包含 V6.6 的指针提前一次刷新显示和玻璃样式的连接窗口，它们也还没有真机结果。
 
 1. [环境和使用场景](#1-环境和使用场景)
 2. [Project Map：找什么去哪里](#2-project-map找什么去哪里)
@@ -51,7 +56,7 @@
 
 **`$ROOT`** 指电脑上存放各个 `ifreerdp-*` 文件夹的目录。录像、原始日志和安装脚本只留在那里，本仓库是公开的，不放这些内容。
 
-### 本仓库（分支 `build/ipados-v66`）
+### 本仓库（分支 `build/ipados-v7`）
 
 | 要找什么 | 去哪里 |
 |---|---|
@@ -65,16 +70,17 @@
 
 | 要找什么 | 去哪里 |
 |---|---|
-| 服务端源码、编译、测试、安装脚本 | `$ROOT/ifreerdp-base/`，先读它的 `README.md` |
-| iPad 端源码 | `$ROOT/ifreerdp-v7-pointer/client/` |
+| 服务端源码、编译、测试、安装脚本 | `$ROOT/ifreerdp-v7-server/`，先读它的 `README.md` |
+| 上一版服务端和基线版 | `$ROOT/ifreerdp-gpu-motion/`、`$ROOT/ifreerdp-base/` |
+| iPad 端源码 | `$ROOT/ifreerdp-v7-client/client/` |
 | iPad 端离线测试 | `$ROOT/ifreerdp-next/client/` |
-| 这个分支的检出 | `$ROOT/ifreerdp-v7-pointer/branch/` |
+| 这个分支的检出 | `$ROOT/ifreerdp-v7-client/branch/` |
 | 每一版的取舍和决定 | `$ROOT/ifreerdp-next/notes/` |
 | 每一版的实测数据 | `$ROOT/ifreerdp-v*/results/` |
 | V7 各方向的实验 | `$ROOT/ifreerdp-v7-*/`，每个文件夹都有 `README.md` |
 | 和 Windows App 的对比 | `$ROOT/ifreerdp-compare/` |
 | 给 FreeRDP 官方的补丁 | `$ROOT/ifreerdp-upstream/` |
-| 装在系统里的服务端 | `~/.local/libexec/grd-base/`，启动入口是其中的 `launch` |
+| 装在系统里的服务端 | 现在是 `~/.local/libexec/grd-gpu/`，装 V7 后是 `grd-v7/`；启动入口是其中的 `launch` |
 
 `$ROOT/ifreerdp-phase2/overlay/` 是编译环境的一部分，不能删。
 
@@ -83,12 +89,13 @@
 | 行为 | 服务端（`src/`） |
 |---|---|
 | 画质、排队上限、停手后补清晰 | `grd-rdp-frame-governor.c` |
-| 滚动位移检测 | `grd-rdp-motion.c` |
+| 滚动位移检测 | `grd-rdp-motion.c` 做判断，`grd-rdp-motion-cuda.c` 在显卡上比较像素 |
 | 记住看过的画面 | `grd-rdp-picture-memory.c` |
 | 编码器的参数、创建和销毁，颜色转换 | `grd-hwaccel-nvidia.c`，`data/` 下的 CUDA 程序 |
 | 编码格式协商、每帧的发送 | `grd-rdp-dvc-graphics-pipeline.c` |
 | 何时取画面、在途帧数、重新测速 | `grd-rdp-surface-renderer.c` |
 | 指针由谁画 | `grd-rdp-cursor-renderer.c`、`grd-rdp-layout-manager.c`、`grd-session-rdp.c` |
+| 断网容忍、旧会话先停 | `grd-session-rdp.c`、`grd-rdp-server.c` |
 | 剪贴板 | `grd-clipboard-rdp.c` |
 
 | 行为 | iPad 端 |
@@ -97,6 +104,8 @@
 | 会话界面、菜单、Stats | `client/iOS/Controllers/RDPSessionViewController.m` |
 | 输入事件的合并和发送 | `client/iOS/FreeRDP/ios_freerdp_events.m` |
 | 指针位置同步 | `client/iOS/Misc/PointerTracking.c` |
+| 判断断网、决定是否重连 | `client/iOS/FreeRDP/ios_outage.c`，由 `ios_freerdp.m` 的主循环调用 |
+| 在后台保持连接 | `client/iOS/Misc/BackgroundAudio.m` |
 | 硬件解码 | `libfreerdp/codec/h264_videotoolbox.m`、`av1_videotoolbox.c` |
 | 收到画面后的处理 | `libfreerdp/gdi/gfx.c` |
 
@@ -170,7 +179,7 @@
 
 - 为什么：滚动时画面大多只是平移，编码器自己常常找不到大幅位移，会整屏重发。
 - 证据（真机，手机热点，三组交替）：滚动 14 → 58 fps，4 秒的数据 15.7 → 4.2 MB（−73%），确认延迟中位 137 → 49 ms。
-- 限制：在家用局域网复测，帧率本来就满 60，只省 11%。检测耗时平均约 0.5 ms，长距离位移时更高；横向最多 1024、纵向最多 511 像素。
+- 限制：在家用局域网复测，帧率本来就满 60，只省 11%。检测在显卡上做，滚动时中位 0.39 ms（合成画面，真机没有测）；横向最多 1024、纵向最多 511 像素。
 
 **记住最近 6 张画面**（HEVC 为 4 张，H.264 不用）
 
@@ -205,6 +214,23 @@
 - 证据：真实内核 BBR，模拟 24 Mbit/s、45 ms、3% 丢包，恢复滚动后第一秒由 130–220 升到 850–950 KB/s。线路约 1400 KB/s 时，旧估计会掉到 131，现在是 1353。
 - 限制：**真机上还没有触发过**，只有模拟证据。
 
+**断网 60 秒内不断开，断网期间每秒重发一次**
+
+- 为什么：在外面信号差时会有数秒停顿。原来 9 秒没有确认就断开，而且重发间隔每次加倍，网络恢复后还要再等几秒。
+- 做法：
+  - 服务端把确认超时设为 60 秒（`TCP_USER_TIMEOUT`），重发间隔最长 1 秒（`TCP_RTO_MAX_MS`，内核允许的最小值）。
+  - iPad 端 3 秒收不到数据就提示 Waiting for Network。iPadOS 不能限制自己的重发间隔，所以断网超过 8 秒、恢复后 1.5 秒内发出的数据仍没有送达时，直接重新连接。本机地址已经换掉，或 65 秒收不到数据时，也重新连接。
+  - 只有对方一直在测往返时间时才判断断网，否则没有变化的桌面也会被当成断网。
+  - 重新连接的前 10 次间隔由 5 秒改为 1 秒。
+- 证据（隔离桌面，真实服务端，往返 32 ms，客户端与 iPad 用同一份 `ios_outage.c`，从网络恢复算起）：断 3–20 秒都没有掉线，第一张画面在 1 秒内出现。断 12–20 秒时，恢复流畅最久由 8.6 秒降到 3.3 秒。旧服务端断 8 秒时，7 次里掉线 6 次。
+- 限制：iPad 真的离开后，电脑最多晚约 50 秒才锁屏。客户端是在 Linux 上测的，iPadOS 的重发节奏可能不同。
+
+**新连接登录后，先停掉旧会话，再建自己的虚拟屏**
+
+- 为什么：断开的旧会话还没超时的时候，它的虚拟屏还在，新会话会拿到 `Meta-1`。应用窗口留在看不见的旧屏上，120 Hz 和 iPad 画指针也都不起作用。
+- 证据（隔离桌面）：第一个连接失联 1、4、7 秒后再连接，旧服务端每次都多出一块屏或换了屏幕名，前两种情况下新连接只收到 1 帧空桌面；现在都只有一块，画面正常。
+- 限制：同时只能有一台设备连接，后来的会顶掉先来的。
+
 **同一网络用 120 Hz，其他网络用 60 Hz**
 
 - 为什么：帧数加倍会多用流量，而在外面流量有限。由 `grd-rate` 在连接时判断。
@@ -224,6 +250,17 @@
 - 做法：指针移动时开启，停下超过 1 秒后，下一次屏幕更新时关掉。系统头文件说这个模式更耗电，而远程画面用它没有好处，见 [5.2](#52-降延迟提帧率)。`UIUpdateLink` 必须 `setEnabled:YES` 才起作用。
 - 证据：真机比较过四种方式，三种提前的方式都达标：系统接受请求接近 100%，等待少 6 ms 以上，错过显示时间不超过 2%。没有留下具体数字，等待时间是系统的估计。
 - 限制：测试时一直开启；随移动开关的做法还没有在真机上单独测过。
+
+**在后台保持连接，最长 10 分钟**
+
+- 为什么：iPadOS 会挂起没有声音的应用并收回连接，原来切走约 30 秒后就要重连。
+- 做法：进入后台时循环播放静音，并允许和其他应用的声音同时播放；服务端在这段时间不发画面。回到前台、断开或满 10 分钟时停止，并恢复原来的声音设置。后台期间重连后，会再次告诉服务端不要发画面。
+- 限制：还没有真机结果。Apple 不保证应用一直不被挂起；被挂起后和原来一样，返回时重新连接。远程桌面的声音在这段时间会继续播放。
+
+**Early Display (Beta)：远程画面提前一次刷新显示**，默认关闭
+
+- 为什么保留成开关：滚动的反应更快，但画面张数更少，打字也稍慢，见 [5.2](#52-降延迟提帧率)，适合自己比较后决定。
+- 做法：画面随屏幕更新的事务一起提交，并一直开着 `UIUpdateLink`；停顿后的第一帧不再立即绘制，因为只有随事务提交的画面才能提前。
 
 **连接时的窗口用系统玻璃样式**
 
@@ -282,7 +319,7 @@
 | 方案 | 为什么否决 | 证据 | 重新考虑的条件 |
 |---|---|---|---|
 | Instant Scrolling：iPad 先移动画面再校正 | 画面严重错乱 | 真机出现；默认关闭 | 不再开发。代码还在应用里，出现滚动花屏时先确认它是关的 |
-| 远程画面提前一次刷新显示 | 打字反而变慢，滚动快得不够 | 真机一次测试：滚动 18.3 → 14.1 ms（要求少 6），每秒张数少 3.5%–8.5%；打字 13.4 → 15.0 ms，8%–12% 错过显示时间 | — |
+| 远程画面默认提前一次刷新显示（现在是默认关闭的开关） | 打字反而变慢，滚动快得不够 | 真机一次测试：滚动 18.3 → 14.1 ms（要求少 6），每秒张数少 3.5%–8.5%；打字 13.4 → 15.0 ms，8%–12% 错过显示时间 | — |
 | 分块先送 | 画面一条一条拼出来 | 见 [4.3](#43-发送和网络) | — |
 | 服务端把滚动标成触控板或连续设备 | 各应用的滚动距离变化不同，无法统一换算 | Firefox 144 → 40 像素，GTK 97 → 25，终端 115 → 1150 | 能知道指针下是哪个应用 |
 | 服务端推算滚动 | 真实的触控事件已经足够均匀 | 用真机节奏回放，关掉滚轮动画后，推算再快 0–11 ms，帧率不升 | 到达抖动平均在 12 ms 以上 |
@@ -328,11 +365,11 @@
 ### 6.1 服务端编译和回归（不需要显卡和 iPad）
 
 ```bash
-bash $ROOT/ifreerdp-base/server/build-daemon.sh
+bash $ROOT/ifreerdp-v7-server/server/build-daemon.sh
 ```
 
 ```bash
-bash $ROOT/ifreerdp-base/server/test-all.sh
+bash $ROOT/ifreerdp-v7-server/server/test-all.sh
 ```
 
 通过标准：16 行都是 `rc=0`。这些测试依赖本机的目录布局，不能只检出本仓库就运行。
@@ -342,10 +379,10 @@ bash $ROOT/ifreerdp-base/server/test-all.sh
 ### 6.2 在显卡上比较编码结果（约 1.5 分钟）
 
 ```bash
-bash $ROOT/ifreerdp-base/server/test/encode/run.sh 3a46d08
+bash $ROOT/ifreerdp-v7-server/server/test/encode/run.sh b068c1c
 ```
 
-参数是要对比的旧提交，`3a46d08` 是 V6.5。它用真实显卡编码同样的画面，覆盖 4 种格式、2 种大小、2 种线路速度，再测换编码器。
+参数是要对比的旧提交：`b068c1c` 是显卡检测版，`212c07c` 是基线版，`3a46d08` 是 V6.5。改了位移检测时，再运行 `test/motion-gpu.sh`，与原来的处理器版逐帧比较。它用真实显卡编码同样的画面，覆盖 4 种格式、2 种大小、2 种线路速度，再测换编码器。
 
 - 只整理代码时，16 行都应是“相同”，3 个换编码器场景都“通过”。
 - 有意改变编码时，“不同”是正常的，要改为比较数据量和画质。
@@ -355,15 +392,15 @@ bash $ROOT/ifreerdp-base/server/test/encode/run.sh 3a46d08
 在无界面的 GNOME 桌面里启动真实的服务端，再用测试客户端连接。画面是软件编码，**测不到 NVENC 和显存直通**。
 
 ```bash
-cd $ROOT/ifreerdp-base/server/test/pointer && bash run.sh local 17 1 extend < full.cmd
+cd $ROOT/ifreerdp-v7-server/server/test/pointer && bash run.sh local 17 1 extend < full.cmd
 ```
 
 ```bash
-cd $ROOT/ifreerdp-base/server/test/pointer && bash run.sh embedded 128 1 extend < full.cmd
+cd $ROOT/ifreerdp-v7-server/server/test/pointer && bash run.sh embedded 128 1 extend < full.cmd
 ```
 
 ```bash
-cd $ROOT/ifreerdp-base/server/test/pointer && python3 cmp.py out/local out/embedded
+cd $ROOT/ifreerdp-v7-server/server/test/pointer && python3 cmp.py out/local out/embedded
 ```
 
 第二个参数是客户端声明的彩色指针缓存，17 表示由客户端画指针，其他值由服务端画。`cmp.py` 输出中“预乘”一列的平均误差应在 1 左右。`sync.cmd`、`resize.cmd`、`wheel.cmd`、`touch.cmd` 分别测位置同步、改变大小、滚动取整和触摸。`crash/run.sh` 反复停用正在录制的屏幕，检查桌面会不会崩溃。
@@ -389,13 +426,13 @@ bash $ROOT/ifreerdp-next/client/test-all.sh
 在电脑的系统终端运行，iPad 保持连接，应用在前台，测量窗口不要被遮挡：
 
 ```bash
-python3 $ROOT/ifreerdp-base/server/test/measure.py 新的输出目录 --rounds 4
+python3 $ROOT/ifreerdp-v7-server/server/test/measure.py 新的输出目录 --rounds 4
 ```
 
 每轮约 25 秒：5 个新页面、切回两遍、打字、滚动、拖动。它给出帧率、确认延迟、每帧数据、画质和编码耗时，不记录地址和画面内容。比较两次结果：
 
 ```bash
-python3 $ROOT/ifreerdp-base/server/test/measure.py --compare 旧目录 新目录
+python3 $ROOT/ifreerdp-v7-server/server/test/measure.py --compare 旧目录 新目录
 ```
 
 基线的参考值，来自 V6.4（10 位 AV1，手机热点，往返约 32 ms）。V6.5 和基线版没有改编码：
@@ -419,6 +456,7 @@ iPad 上的 **Stats** 可以看编码格式、解码耗时、上屏耗时和 `di
 
 | 要模拟什么 | 方法 |
 |---|---|
+| 断网、失联后重连 | `bash $ROOT/ifreerdp-v7-server/server/test/outage/all.sh $ROOT/ifreerdp-v7-client/client`，约 1 分钟。`no` 和 `yes` 是没有和有 iPad 端判断的结果 |
 | 慢线路和丢包 | 在独立的网络命名空间里用 `tc netem` 限速、加延迟和丢包，并使用真实内核的 BBR。常用 24 Mbit/s、45 ms、1%–5% 丢包。以前的脚本没有保留 |
 | 真实的滑动节奏 | `$ROOT/ifreerdp-v7-scroll/replay.py`，把真机记录的到达节奏回放给 Firefox 或 Electron |
 | 新编码方案的流量 | `$ROOT/ifreerdp-v7-check/`，用装机版编码代码重编本地录像 |
@@ -440,10 +478,11 @@ iPad 上的 **Stats** 可以看编码格式、解码耗时、上屏耗时和 `di
 
 | 情况 | 做法 |
 |---|---|
-| 服务端回到 V6.5 | `bash $ROOT/ifreerdp-base/undo.sh` |
-| iPad 端回退 | 覆盖安装旧版，不要先删除应用。V6.4 是提交 `901f2f0`，V6.1 是 `4f328cb`；安装包过期后要重新构建 |
+| 装 V7 服务端 | `bash $ROOT/ifreerdp-v7-server/install.sh`，约 4 分钟。先装服务端还是 iPad 端都可以 |
+| 服务端从 V7 退回显卡检测版 | `bash $ROOT/ifreerdp-v7-server/undo.sh`；再退回基线版用 `$ROOT/ifreerdp-gpu-motion/undo.sh` |
+| iPad 端回退 | 覆盖安装旧版，不要先删除应用。V6.6 是提交 `661e3ae`，V6.5 是 `d41e106`，V6.4 是 `901f2f0`，V6.1 是 `4f328cb`；安装包过期后要重新构建 |
 | 远程画面停在电脑分辨率，或电脑反复自动锁屏 | `bash $ROOT/ifreerdp-base/rescue.sh`，先记录状态，再询问是否重启虚拟屏 |
-| 能连接，但画面不如平时 | 可能已改用 Fedora 自带的程序。看有没有 `~/.local/libexec/grd-base/disabled`：它在服务异常退出后产生，先查日志找原因，再删除它，断开 iPad 后重启服务 |
+| 能连接，但画面不如平时 | 可能已改用 Fedora 自带的程序。看正在用的目录（`grd-gpu` 或 `grd-v7`）里有没有 `disabled`：它在服务异常退出后产生，先查日志找原因，再删除它，断开 iPad 后重启服务 |
 | 系统升级了 gnome-remote-desktop 或 freerdp-libs | 按新版本重建并跑 6.1–6.3，再更新 `deploy/packages` |
 | 滚动时花屏 | 先确认书签高级设置里的 Instant Scrolling 是关的 |
 
@@ -453,16 +492,18 @@ iPad 上的 **Stats** 可以看编码格式、解码耗时、上屏耗时和 `di
 
 ### 先完成基线的收尾
 
-1. **观察几天稳定性。** 重点看换编码器、断开重连和休眠唤醒。基线版刚装机，长期稳定性还不知道。
+1. **观察几天稳定性。** 重点看换编码器、断开重连和休眠唤醒。显卡检测版刚装机，长期稳定性还不知道。
 2. **确认断开后只锁屏一次。** 远程期间不锁屏已确认，断开后的行为还没有确认。
-3. **稳定后由用户决定是否删除旧版目录。** `undo.sh` 依赖 V6.5，V6.5 又依赖更早的各版，所以要删就一起删。
+3. **稳定后由用户决定是否删除旧版目录。** 各版的 `undo.sh` 依赖上一版，V6.5 又依赖更早的各版，所以要删就从最旧的一起删。
 4. **在信号差时验证重新测速。** 打开逐帧日志，看有没有出现 `probe=1`，以及随后一秒的速度。
 
 ### 值得做的改进
 
 | 优先 | 内容 | 预期 | 判断标准 |
 |---|---|---|---|
-| 1 | 在真机上验证 V6.6 | 指针更跟手，连接窗口显示正常 | 指针不忽快忽慢，停下再动也跟手；打字和滚动与 V6.5 一样；连接、重连和取消都正常 |
+| 1 | 在真机上验证 V7 的断网恢复 | 短暂断网不用重连 | 关掉网络 5 秒和 20 秒再打开，都能自己恢复；从 Wi-Fi 换到热点后自动连上；桌面不动时不出现 Waiting for Network |
+| 1 | 在真机上验证 V7 的后台保持 | 切走几分钟再回来不用重连 | 切走 2 分钟和 8 分钟后返回，画面立即更新；其他应用的音乐不中断；记下实际多久会被挂起 |
+| 1 | 在真机上验证 V6.6 的部分 | 指针更跟手，连接窗口显示正常 | 指针不忽快忽慢，停下再动也跟手；打字和滚动与 V6.5 一样；连接、重连和取消都正常 |
 | 2 | 关掉 Firefox 和 Electron 应用的滚轮动画。只改应用设置，由用户自己改 | 滚动落后约 100 → 40 ms | 手感，以及[第 5.2 节](#52-降延迟提帧率)的数字 |
 | 3 | 查明 Firefox 为什么没有用显卡绘图：看 `about:support` 的 Compositing | 现在图片页面只有 14–28 fps | 滚动达到 60 fps |
 | 4 | 静止后补全彩色细节 | 明显偏色的边缘像素少 41%–51% | 数据只增加整页的 0.5%–5%；要改两端，目前只有离线结果 |

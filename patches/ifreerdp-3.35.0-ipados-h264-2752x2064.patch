@@ -255,11 +255,18 @@ index ed1cc51..38ac1bd 100644
  		if ((capsSet.flags & RDPGFX_CAPS_FLAG_HEVC_ENABLE) != 0)
  		{
 diff --git a/client/iOS/CMakeLists.txt b/client/iOS/CMakeLists.txt
-index 0e90f9d..e71b365 100644
+index 0e90f9d..20339e1 100644
 --- a/client/iOS/CMakeLists.txt
 +++ b/client/iOS/CMakeLists.txt
-@@ -137,6 +137,12 @@ set(SRCS
+@@ -134,9 +134,19 @@ set(SRCS
+     FreeRDP/ios_freerdp.m
+     FreeRDP/ios_freerdp_ui.h
+     FreeRDP/ios_freerdp_ui.m
++    FreeRDP/ios_outage.c
++    FreeRDP/ios_outage.h
      main.m
++    Misc/BackgroundAudio.h
++    Misc/BackgroundAudio.m
      Misc/Reachability.h
      Misc/Reachability.m
 +    Misc/EdgePlacement.c
@@ -271,7 +278,7 @@ index 0e90f9d..e71b365 100644
      Misc/SFHFKeychainUtils.h
      Misc/SFHFKeychainUtils.m
      Misc/TSXTypes.h
-@@ -176,8 +182,8 @@ set(SRCS
+@@ -176,8 +186,8 @@ set(SRCS
      Views/RDPKeyboardToolbarView.m
      Views/RDPOverlayStyle.h
      Views/RDPOverlayStyle.m
@@ -282,7 +289,7 @@ index 0e90f9d..e71b365 100644
      Views/RDPSessionView.h
      Views/RDPSessionView.m
      Views/SessionTableCell.h
-@@ -185,7 +191,7 @@ set(SRCS
+@@ -185,7 +195,7 @@ set(SRCS
  )
  
  # add resources
@@ -291,9 +298,11 @@ index 0e90f9d..e71b365 100644
                                Resources/RDPSessionView.xib Resources/SessionTableViewCell.xib
  )
  
-@@ -251,6 +257,9 @@ source_group(
+@@ -250,7 +260,11 @@ source_group(
+ 
  # import libraries
  find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
++find_library(AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
  find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
 +find_library(COREMEDIA_FRAMEWORK CoreMedia REQUIRED)
 +find_library(COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
@@ -301,9 +310,11 @@ index 0e90f9d..e71b365 100644
  find_library(SECURITY_FRAMEWORK Security REQUIRED)
  find_library(UIKIT_FRAMEWORK UIKit REQUIRED)
  find_library(SYSTEMCONFIGURATION_FRAMEWORK SystemConfiguration REQUIRED)
-@@ -262,6 +271,9 @@ find_library(GAMECONTROLLER_FRAMEWORK GameController REQUIRED)
+@@ -261,7 +275,11 @@ find_library(GAMECONTROLLER_FRAMEWORK GameController REQUIRED)
+ 
  set(EXTRA_LIBS
      ${FOUNDATION_FRAMEWORK}
++    ${AVFOUNDATION_FRAMEWORK}
      ${COREGRAPHICS_FRAMEWORK}
 +    ${COREMEDIA_FRAMEWORK}
 +    ${COREVIDEO_FRAMEWORK}
@@ -312,7 +323,7 @@ index 0e90f9d..e71b365 100644
      ${QUARTZCORE_FRAMEWORK}
      ${SECURITY_FRAMEWORK}
 diff --git a/client/iOS/Controllers/AdvancedBookmarkEditorController.m b/client/iOS/Controllers/AdvancedBookmarkEditorController.m
-index 1df4fea..b718290 100644
+index 1df4fea..d783e03 100644
 --- a/client/iOS/Controllers/AdvancedBookmarkEditorController.m
 +++ b/client/iOS/Controllers/AdvancedBookmarkEditorController.m
 @@ -71,7 +71,7 @@
@@ -320,11 +331,11 @@ index 1df4fea..b718290 100644
  	{
  		case SECTION_ADVANCED_SETTINGS: // advanced settings
 -			return 9;
-+			return 13;
++			return 14;
  		default:
  			break;
  	}
-@@ -126,6 +126,10 @@
+@@ -126,6 +126,11 @@
  					cellType = TableCellIdentifierText;
  					break;
  				case 8: // console mode
@@ -332,10 +343,11 @@ index 1df4fea..b718290 100644
 +				case 10: // instant scrolling
 +				case 11: // smooth scrolling
 +				case 12: // local pointer
++				case 13: // early display
  					cellType = TableCellIdentifierYesNo;
  					break;
  				default:
-@@ -271,6 +275,56 @@
+@@ -271,6 +276,69 @@
  			            forControlEvents:UIControlEventValueChanged];
  			break;
  		}
@@ -389,10 +401,23 @@ index 1df4fea..b718290 100644
 +			            forControlEvents:UIControlEventValueChanged];
 +			break;
 +		}
++		case 13:
++		{
++			EditFlagTableViewCell *flagCell = (EditFlagTableViewCell *)cell;
++			[flagCell setTitle:NSLocalizedString(
++			                       @"Early Display (Beta)",
++			                       @"'Early Display': Bookmark picture display settings")];
++			[[flagCell toggle] setTag:GET_TAG_FROM_PATH(indexPath)];
++			[[flagCell toggle] setOn:[_params boolForKey:@"show_pictures_early"]];
++			[[flagCell toggle] addTarget:self
++			                      action:@selector(toggleSettingValue:)
++			            forControlEvents:UIControlEventValueChanged];
++			break;
++		}
  		default:
  			NSLog(@"Invalid row index in settings table!");
  			break;
-@@ -391,6 +445,22 @@
+@@ -391,6 +459,26 @@
  			[_params setBool:[valueSwitch isOn] forKey:@"console"];
  			break;
  
@@ -412,18 +437,24 @@ index 1df4fea..b718290 100644
 +			[_params setBool:[valueSwitch isOn] forKey:@"local_pointer"];
 +			break;
 +
++		case GET_TAG(SECTION_ADVANCED_SETTINGS, 13):
++			[_params setBool:[valueSwitch isOn] forKey:@"show_pictures_early"];
++			break;
++
  		default:
  			break;
  	}
 diff --git a/client/iOS/Controllers/RDPSessionViewController.h b/client/iOS/Controllers/RDPSessionViewController.h
-index dd9cff2..568c2f2 100644
+index dd9cff2..f454a5d 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.h
 +++ b/client/iOS/Controllers/RDPSessionViewController.h
-@@ -15,6 +15,14 @@
+@@ -15,6 +15,16 @@
  #import "RDPCursor.h"
  #import "AdvancedKeyboardView.h"
  #import "RDPKeyboardToolbarView.h"
 +#import "RDPSessionMenuView.h"
++
++@class BackgroundAudio;
 +
 +typedef enum
 +{
@@ -434,7 +465,7 @@ index dd9cff2..568c2f2 100644
  
  @interface RDPSessionViewController
      : UIViewController <RDPSessionDelegate, AdvancedKeyboardDelegate, RDPKeyboardDelegate,
-@@ -27,9 +35,8 @@
+@@ -27,9 +37,8 @@
  	// rdp session view
  	IBOutlet RDPSessionView *_session_view;
  
@@ -446,7 +477,7 @@ index dd9cff2..568c2f2 100644
  
  	// dummy text field used to display the keyboard
  	IBOutlet UITextField *_dummy_textfield;
-@@ -37,11 +44,8 @@
+@@ -37,11 +46,8 @@
  	// dummy text field that has already been sent to the remote session
  	NSString *_sent_text;
  
@@ -460,7 +491,7 @@ index dd9cff2..568c2f2 100644
  
  	// extended keyboard toolbar
  	RDPKeyboardToolbarView *_keyboard_toolbar;
-@@ -76,11 +80,40 @@
+@@ -76,11 +82,41 @@
  	BOOL _mouse_drag_active;
  	BOOL _pointer_is_indirect;
  
@@ -472,13 +503,15 @@ index dd9cff2..568c2f2 100644
  	// last local clipboard change already sent to the server
  	NSInteger _pasteboard_change_count;
  
+-	// keeps the session running for a moment when app switched background
 +	// what was copied on the server and is not on the local clipboard yet, only one of them
 +	NSString *_remote_clipboard_text;
 +	NSData *_remote_clipboard_image;
 +	BOOL _storing_remote_clipboard;
 +
- 	// keeps the session running for a moment when app switched background
++	// keep the session running when app switched background
  	UIBackgroundTaskIdentifier _background_task;
++	BackgroundAudio *_background_audio;
 +	BOOL _displaySuspended;
 +
 +	// parts of wheel units that are not sent yet, and the direction the current scroll is kept to
@@ -502,10 +535,10 @@ index dd9cff2..568c2f2 100644
  
  - (id)initWithNibName:(NSString *)nibNameOrNil
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index e16ddee..7de70da 100644
+index e16ddee..bfde214 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
-@@ -10,20 +10,30 @@
+@@ -10,20 +10,34 @@
  
  #import <QuartzCore/QuartzCore.h>
  #import <GameController/GameController.h>
@@ -519,10 +552,14 @@ index e16ddee..7de70da 100644
  #import "Utils.h"
  #import "Toast+UIView.h"
  #import "ConnectionParams.h"
++#import "BackgroundAudio.h"
  
 -#define TOOLBAR_HEIGHT 44
  #define KEYBOARD_CURSOR_MARGIN 44.0
  
++// Seconds in another app during which the session goes on
++#define BACKGROUND_LIMIT 600.0
++
 +// A detent of a mouse wheel is 120 units
 +#define WHEEL_DETENT 120.0
 +#define WHEEL_MAX_UNITS 255
@@ -540,7 +577,15 @@ index e16ddee..7de70da 100644
  - (void)initGestureRecognizers;
  - (void)suspendSession;
  - (void)fitSessionViewToViewport;
-@@ -47,12 +57,47 @@
+@@ -36,6 +50,7 @@
+ - (void)showConnectingViewWithText:(NSString *)text;
+ - (void)hideConnectingView;
+ - (void)endBackgroundTask;
++- (void)stopRunningInBackground;
+ - (void)scheduleRemoteResize;
+ - (void)cancelRemoteResize;
+ - (void)sendRemoteResize;
+@@ -47,12 +62,47 @@
  - (CGPoint)currentCursorViewPosition;
  - (void)moveCursorByViewportDelta:(CGPoint)delta;
  - (void)moveCursorToSessionViewPosition:(CGPoint)position;
@@ -588,7 +633,7 @@ index e16ddee..7de70da 100644
  @end
  
  // dummy text field
-@@ -90,8 +135,6 @@
+@@ -90,8 +140,6 @@
  		_sent_text = [@"" retain];
  		_last_session_viewport_size = CGSizeZero;
  
@@ -597,7 +642,7 @@ index e16ddee..7de70da 100644
  		_cursor_view_position = CGPointZero;
  		_last_mouse_pan_location = CGPointZero;
  		_has_cursor_view_position = NO;
-@@ -100,6 +143,14 @@
+@@ -100,6 +148,14 @@
  		_long_press_active = NO;
  		_mouse_drag_active = NO;
  		_pointer_is_indirect = NO;
@@ -612,7 +657,7 @@ index e16ddee..7de70da 100644
  	}
  
  	return self;
-@@ -111,21 +162,23 @@
+@@ -111,21 +167,23 @@
  	// load default view and set background color and resizing mask
  	[super loadView];
  
@@ -651,7 +696,7 @@ index e16ddee..7de70da 100644
  
  	// init keyboard toolbar
  	_keyboard_toolbar = [[RDPKeyboardToolbarView alloc] initWithTarget:self];
-@@ -148,10 +201,15 @@
+@@ -148,10 +206,15 @@
  
  	// init gesture recognizers
  	[self initGestureRecognizers];
@@ -671,7 +716,7 @@ index e16ddee..7de70da 100644
  }
  
  // Implement viewDidLoad to do additional setup after loading the view, typically from a nib.
-@@ -189,6 +247,9 @@
+@@ -189,6 +252,9 @@
  	}
  	else
  		[self centerSessionViewInViewport];
@@ -681,7 +726,7 @@ index e16ddee..7de70da 100644
  }
  
  - (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)interfaceOrientation
-@@ -288,6 +349,8 @@
+@@ -288,6 +354,8 @@
  - (void)viewWillDisappear:(BOOL)animated
  {
  	[super viewWillDisappear:animated];
@@ -690,7 +735,7 @@ index e16ddee..7de70da 100644
  	if (_mouse_drag_active)
  		[self sendMouseButtonEvent:GetLeftMouseButtonClickEvent(NO)];
  	_mouse_drag_active = NO;
-@@ -304,8 +367,9 @@
+@@ -304,8 +372,9 @@
  	// reset all modifier keys on rdp keyboard
  	[[RDPKeyboard getSharedRDPKeyboard] reset];
  
@@ -702,7 +747,7 @@ index e16ddee..7de70da 100644
  	[_dummy_textfield resignFirstResponder];
  }
  
-@@ -313,13 +377,18 @@
+@@ -313,13 +382,19 @@
  {
  	// remove any observers
  	[[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -714,6 +759,7 @@ index e16ddee..7de70da 100644
 +	[_stats_hud_label release];
 +	[_session_menu release];
 +	[_connecting_view release];
++	[_background_audio release];
  	[_advanced_keyboard_view release];
  	[_keyboard_toolbar release];
  	[_sent_text release];
@@ -721,7 +767,7 @@ index e16ddee..7de70da 100644
  	[_session release];
  	[super dealloc];
  }
-@@ -448,6 +517,12 @@
+@@ -448,6 +523,12 @@
  
  #pragma mark - RDP keyboard handler
  
@@ -734,7 +780,7 @@ index e16ddee..7de70da 100644
  - (void)modifiersChangedForKeyboard:(RDPKeyboard *)keyboard
  {
  	[_keyboard_toolbar updateModifiersWithKeyboard:keyboard];
-@@ -472,6 +547,7 @@
+@@ -472,6 +553,7 @@
  
  - (void)sessionWillReconnect:(RDPSession *)session
  {
@@ -742,7 +788,7 @@ index e16ddee..7de70da 100644
  	(void)session;
  	[self showConnectingViewWithText:NSLocalizedString(
  	                                     @"Reconnecting",
-@@ -481,6 +557,8 @@
+@@ -481,9 +563,22 @@
  - (void)sessionDidReconnect:(RDPSession *)session
  {
  	(void)session;
@@ -751,7 +797,21 @@ index e16ddee..7de70da 100644
  	[self hideConnectingView];
  }
  
-@@ -519,11 +597,19 @@
++- (void)session:(RDPSession *)session networkInterrupted:(BOOL)interrupted
++{
++	(void)session;
++	if (interrupted)
++		[self showConnectingViewWithText:NSLocalizedString(
++		                                     @"Waiting for Network",
++		                                     @"Connecting progress view - outage label")];
++	else
++		[self hideConnectingView];
++}
++
+ - (void)sessionDidActivateDisplayControl:(RDPSession *)session
+ {
+ 	(void)session;
+@@ -519,11 +614,19 @@
  	                                           object:nil];
  	[self hardwareKeyboardChanged:nil];
  
@@ -772,7 +832,7 @@ index e16ddee..7de70da 100644
  	[self localClipboardChanged:nil];
  
  	// ios can suspends the app soon after it switched to the background and may then take its
-@@ -541,7 +627,7 @@
+@@ -541,7 +644,7 @@
  
  	// not on every bitmap change: with dynamic resolution that happens whenever the view resizes
  	[_session setToolbarVisible:YES];
@@ -781,7 +841,7 @@ index e16ddee..7de70da 100644
  
  	// check if session settings changed ...
  	// The 2nd width check is to ignore changes in resolution settings due to the RDVH display bug
-@@ -567,8 +653,21 @@
+@@ -567,15 +670,29 @@
  	}
  }
  
@@ -796,22 +856,23 @@ index e16ddee..7de70da 100644
 +
  - (void)sessionWillDisconnect:(RDPSession *)session
  {
-+	[self endBackgroundTask];
++	[self stopRunningInBackground];
 +	[self stopStatsHudTimer];
 +	[_session_view prepareForBitmapContextChange];
 +	[_session_view cancelRemoteTouches];
  }
  
  - (void)sessionDidDisconnect:(RDPSession *)session
-@@ -576,6 +675,7 @@
+ {
  	[self hideConnectingView];
- 	[self endBackgroundTask];
+-	[self endBackgroundTask];
++	[self stopRunningInBackground];
  	[self cancelRemoteResize];
 +	[self stopStatsHudTimer];
  
  	// return to bookmark list
  	[[self navigationController] popViewControllerAnimated:YES];
-@@ -583,6 +683,7 @@
+@@ -583,6 +700,7 @@
  
  - (void)sessionBitmapContextWillChange:(RDPSession *)session
  {
@@ -819,7 +880,7 @@ index e16ddee..7de70da 100644
  	[_session_view prepareForBitmapContextChange];
  
  	// calc new view frame
-@@ -593,10 +694,13 @@
+@@ -593,10 +711,13 @@
  
  	// set session view to its native (remote) size and update content size
  	[_session_scrollview setZoomScale:1.0];
@@ -834,16 +895,17 @@ index e16ddee..7de70da 100644
  	_last_session_viewport_size = CGSizeZero;
  	_requested_remote_size = CGSizeZero;
  	[self fitSessionViewToViewport];
-@@ -606,7 +710,7 @@
+@@ -606,7 +727,8 @@
  {
  	// associate view with session
  	[_session_view setSession:session];
 -	[_session_view setDefaultRemoteCursor];
 +	[_session_view setPredictsScrolling:[[session params] boolForKey:@"predict_scrolling"]];
++	[_session_view setShowsPicturesEarly:[[session params] boolForKey:@"show_pictures_early"]];
  	if (!_has_cursor_view_position)
  		(void)[self currentCursorViewPosition];
  
-@@ -619,10 +723,15 @@
+@@ -619,10 +741,15 @@
  	[_session_view setNeedsDisplayInRemoteRect:rect];
  }
  
@@ -860,7 +922,7 @@ index e16ddee..7de70da 100644
  
  	if (!_has_user_moved_cursor &&
  	    (!_has_cursor_view_position || CGPointEqualToPoint(_cursor_view_position, CGPointZero)))
-@@ -630,6 +739,19 @@
+@@ -630,6 +757,19 @@
  		_has_cursor_view_position = NO;
  		(void)[self currentCursorViewPosition];
  	}
@@ -880,7 +942,7 @@ index e16ddee..7de70da 100644
  }
  
  - (void)session:(RDPSession *)session didMoveRemoteCursor:(CGPoint)position
-@@ -644,29 +766,63 @@
+@@ -644,29 +784,63 @@
  
  	_cursor_view_position = viewPosition;
  	_has_cursor_view_position = YES;
@@ -952,7 +1014,7 @@ index e16ddee..7de70da 100644
  }
  
  - (void)session:(RDPSession *)session requestsClipboardTextWithParams:(NSMutableDictionary *)params
-@@ -677,6 +833,18 @@
+@@ -677,6 +851,18 @@
  		[params setObject:text forKey:@"text"];
  }
  
@@ -971,7 +1033,7 @@ index e16ddee..7de70da 100644
  - (void)session:(RDPSession *)session requestsAuthenticationWithParams:(NSMutableDictionary *)params
  {
  	// custom view --> stock UIAlertController
-@@ -981,17 +1149,34 @@
+@@ -981,20 +1167,43 @@
  
  - (void)localClipboardChanged:(NSNotification *)notification
  {
@@ -995,6 +1057,7 @@ index e16ddee..7de70da 100644
  
  - (void)applicationDidEnterBackground:(NSNotification *)notification
  {
+-	// keeps the connection alive for a short visit to another app
 +	if ([notification.object isKindOfClass:[UIScene class]] &&
 +	    notification.object != self.view.window.windowScene)
 +		return;
@@ -1005,10 +1068,19 @@ index e16ddee..7de70da 100644
 +	[_session_view cancelRemoteTouches];
 +	[_session_view pauseDisplay];
 +	[_session sendInputEvent:@{@"type": @"background", @"hidden": @YES}];
- 	// keeps the connection alive for a short visit to another app
++	// keeps the connection alive for a visit to another app
  	// after a longer one the session will reconnect
  	[self endBackgroundTask];
-@@ -1004,6 +1189,24 @@
++	if ([_session connectionState] == TSXConnectionConnected)
++	{
++		if (!_background_audio)
++			_background_audio = [[BackgroundAudio alloc] init];
++		[_background_audio startWithLimit:BACKGROUND_LIMIT];
++	}
+ 	_background_task =
+ 	    [[UIApplication sharedApplication] beginBackgroundTaskWithExpirationHandler:^{
+ 		    [self endBackgroundTask];
+@@ -1004,9 +1213,27 @@
  	[self cancelRemoteResize];
  }
  
@@ -1018,7 +1090,7 @@ index e16ddee..7de70da 100644
 +	if (!scene || scene.activationState != UISceneActivationStateForegroundActive ||
 +	    ([notification.object isKindOfClass:[UIScene class]] && notification.object != scene))
 +		return;
-+	[self endBackgroundTask];
++	[self stopRunningInBackground];
 +	if (_displaySuspended)
 +	{
 +		_displaySuspended = NO;
@@ -1032,8 +1104,12 @@ index e16ddee..7de70da 100644
 +
  - (void)applicationWillEnterForeground:(NSNotification *)notification
  {
- 	[self endBackgroundTask];
-@@ -1018,14 +1221,14 @@
+-	[self endBackgroundTask];
++	[self stopRunningInBackground];
+ 
+ 	// the device may have been rotated while the app was in the background
+ 	[self scheduleRemoteResize];
+@@ -1018,14 +1245,14 @@
  - (void)handleSingleTap:(UITapGestureRecognizer *)gesture
  {
  	if (_pointer_is_indirect)
@@ -1050,7 +1126,7 @@ index e16ddee..7de70da 100644
  	[self sendMouseButtonEvent:GetRightMouseButtonClickEvent(YES)];
  	[self sendMouseButtonEvent:GetRightMouseButtonClickEvent(NO)];
  }
-@@ -1060,7 +1263,7 @@
+@@ -1060,7 +1287,7 @@
  	// keep the left button pressed for the duration of the drag.
  	if (_pointer_is_indirect)
  	{
@@ -1059,7 +1135,7 @@ index e16ddee..7de70da 100644
  
  		if ([gesture state] == UIGestureRecognizerStateBegan)
  		{
-@@ -1117,7 +1320,12 @@
+@@ -1117,7 +1344,12 @@
  	    [gesture state] != UIGestureRecognizerStateChanged)
  		return;
  
@@ -1073,7 +1149,7 @@ index e16ddee..7de70da 100644
  }
  
  - (void)handleDoubleLongPress:(UILongPressGestureRecognizer *)gesture
-@@ -1150,20 +1358,58 @@
+@@ -1150,20 +1382,58 @@
  
  - (void)handleScroll:(UIPanGestureRecognizer *)gesture
  {
@@ -1140,7 +1216,7 @@ index e16ddee..7de70da 100644
  }
  
  - (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction
-@@ -1175,11 +1421,15 @@
+@@ -1175,11 +1445,15 @@
  - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
         shouldReceiveTouch:(UITouch *)touch
  {
@@ -1157,7 +1233,7 @@ index e16ddee..7de70da 100644
  	_pointer_is_indirect = ([touch type] == UITouchTypeIndirectPointer);
  
  	// the long press maps to a right-click / drag for touch input, which a connected
-@@ -1213,32 +1463,56 @@
+@@ -1213,32 +1487,56 @@
  {
  	[self hideConnectingView];
  
@@ -1235,7 +1311,20 @@ index e16ddee..7de70da 100644
  	_connecting_view = nil;
  }
  
-@@ -1388,9 +1662,10 @@
+@@ -1251,6 +1549,12 @@
+ 	_background_task = UIBackgroundTaskInvalid;
+ }
+ 
++- (void)stopRunningInBackground
++{
++	[_background_audio stop];
++	[self endBackgroundTask];
++}
++
+ - (void)scheduleRemoteResize
+ {
+ 	// a fixed resolution bookmark keeps its remote size
+@@ -1388,9 +1692,10 @@
  	    sessionFrame.size.width <= 0.0f || sessionFrame.size.height <= 0.0f)
  		return;
  
@@ -1249,7 +1338,7 @@ index e16ddee..7de70da 100644
  
  	[_session_scrollview
  	    setContentSize:CGSizeMake(MAX(viewportSize.width, sessionFrame.size.width),
-@@ -1403,6 +1678,7 @@
+@@ -1403,6 +1708,7 @@
  	UIEdgeInsets inset = [_session_scrollview contentInset];
  	inset.bottom = overlap;
  	[_session_scrollview setContentInset:inset];
@@ -1257,7 +1346,7 @@ index e16ddee..7de70da 100644
  
  	CGPoint offset = [_session_scrollview contentOffset];
  	CGFloat viewportHeight = [_session_scrollview bounds].size.height;
-@@ -1424,45 +1700,12 @@
+@@ -1424,45 +1730,12 @@
  	[_session_scrollview setContentOffset:offset animated:YES];
  }
  
@@ -1308,7 +1397,7 @@ index e16ddee..7de70da 100644
  }
  
  - (void)initGestureRecognizers
-@@ -1509,20 +1752,27 @@
+@@ -1509,20 +1782,27 @@
  
  	// Mouse wheel and trackpad scrolling are forwarded as remote wheel events. Setting a
  	// scroll type mask lets this pan recognizer receive pointer scroll device events.
@@ -1342,7 +1431,7 @@ index e16ddee..7de70da 100644
  	UITapGestureRecognizer *single3FingersTapRecognizer = [[[UITapGestureRecognizer alloc]
  	    initWithTarget:self
  	            action:@selector(handleSingle3FingersTap:)] autorelease];
-@@ -1530,7 +1780,7 @@
+@@ -1530,7 +1810,7 @@
  	[single3FingersTapRecognizer setNumberOfTouchesRequired:3];
  	[singleTapRecognizer requireGestureRecognizerToFail:longPressRecognizer];
  
@@ -1351,7 +1440,7 @@ index e16ddee..7de70da 100644
  	[[_session_scrollview panGestureRecognizer] setMinimumNumberOfTouches:2];
  
  	// add gestures to scroll view
-@@ -1539,7 +1789,8 @@
+@@ -1539,7 +1819,8 @@
  	[_session_scrollview addGestureRecognizer:mousePanRecognizer];
  	[_session_scrollview addGestureRecognizer:hoverRecognizer];
  	[_session_scrollview addGestureRecognizer:secondaryTapRecognizer];
@@ -1361,7 +1450,7 @@ index e16ddee..7de70da 100644
  	[_session_scrollview addGestureRecognizer:doubleLongPressRecognizer];
  	[_session_scrollview addGestureRecognizer:single3FingersTapRecognizer];
  
-@@ -1627,9 +1878,7 @@
+@@ -1627,9 +1908,7 @@
  		_cursor_view_position = CGPointMake(MAX(viewSize.width - 1.0, 0.0) * 0.5,
  		                                    MAX(viewSize.height - 1.0, 0.0) * 0.5);
  		_has_cursor_view_position = YES;
@@ -1371,7 +1460,7 @@ index e16ddee..7de70da 100644
  
  	return _cursor_view_position;
  }
-@@ -1662,21 +1911,119 @@
+@@ -1662,21 +1941,119 @@
  
  	// Local prediction keeps the cursor responsive while the RDP event is in flight.
  	[_session_view setRemoteCursorPosition:position];
@@ -1493,7 +1582,7 @@ index e16ddee..7de70da 100644
  }
  
  - (BOOL)isKeyboardActive
-@@ -1718,4 +2065,79 @@
+@@ -1718,4 +2095,79 @@
  	                                         : (IsPad() ? 320.0 : 290.0);
  }
  
@@ -1574,10 +1663,10 @@ index e16ddee..7de70da 100644
 +
  @end
 diff --git a/client/iOS/Defaults.plist b/client/iOS/Defaults.plist
-index 63a1fdd..a1926bc 100644
+index 63a1fdd..888a245 100644
 --- a/client/iOS/Defaults.plist
 +++ b/client/iOS/Defaults.plist
-@@ -73,6 +73,14 @@
+@@ -73,6 +73,16 @@
  		<string></string>
  		<key>console</key>
  		<false/>
@@ -1589,6 +1678,8 @@ index 63a1fdd..a1926bc 100644
 +		<true/>
 +		<key>local_pointer</key>
 +		<true/>
++		<key>show_pictures_early</key>
++		<false/>
  		<key>enable_tsg_settings</key>
  		<false/>
  		<key>tsg_hostname</key>
@@ -1699,10 +1790,14 @@ index 97e0655..187db37 100644
  	if (!ClipboardSetData(afc->clipboard, formatId, formatDataResponse->requestedFormatData, size))
  	{
 diff --git a/client/iOS/FreeRDP/ios_freerdp.h b/client/iOS/FreeRDP/ios_freerdp.h
-index 7b29d58..19593b4 100644
+index 7b29d58..af98652 100644
 --- a/client/iOS/FreeRDP/ios_freerdp.h
 +++ b/client/iOS/FreeRDP/ios_freerdp.h
-@@ -17,6 +17,10 @@
+@@ -14,9 +14,14 @@
+ #import <freerdp/freerdp.h>
+ #import <freerdp/channels/channels.h>
+ #import "TSXTypes.h"
++#import "ios_outage.h"
  #import <winpr/clipboard.h>
  #import <freerdp/client/cliprdr.h>
  #import <freerdp/client/disp.h>
@@ -1713,7 +1808,7 @@ index 7b29d58..19593b4 100644
  
  @class RDPSession, RDPSessionView;
  
-@@ -32,6 +36,7 @@ typedef struct mf_context
+@@ -32,6 +37,7 @@ typedef struct mf_context
  
  	BOOL clipboardSync;
  	BOOL clipboardHasText;
@@ -1721,7 +1816,7 @@ index 7b29d58..19593b4 100644
  	wClipboard *clipboard;
  	UINT32 numServerFormats;
  	UINT32 requestedFormatId;
-@@ -40,6 +45,7 @@ typedef struct mf_context
+@@ -40,6 +46,7 @@ typedef struct mf_context
  	CliprdrClientContext *cliprdr;
  	UINT32 clipboardCapabilities;
  
@@ -1729,7 +1824,7 @@ index 7b29d58..19593b4 100644
  	DispClientContext *disp;
  	BOOL dispActivated;
  } mfContext;
-@@ -58,9 +64,19 @@ struct mf_info
+@@ -58,9 +65,21 @@ struct mf_info
  	CGContextRef bitmap_context;
  
  	// Events
@@ -1748,11 +1843,13 @@ index 7b29d58..19593b4 100644
 +	UINT32 failedCodec;  // AV1 or HEVC pictures in a row that did not decode
 +	UINT16 dropCodec;    // reconnect without it, 0 for none
 +	BOOL avoid10BitAV1;  // it did not decode
++
++	OutageWatch outage;
  
  	// Tracking connection state
  	volatile TSXConnectionState connection_state;
 diff --git a/client/iOS/FreeRDP/ios_freerdp.m b/client/iOS/FreeRDP/ios_freerdp.m
-index d43b8b8..cae12d9 100644
+index d43b8b8..3ebf160 100644
 --- a/client/iOS/FreeRDP/ios_freerdp.m
 +++ b/client/iOS/FreeRDP/ios_freerdp.m
 @@ -9,6 +9,7 @@
@@ -2015,16 +2112,62 @@ index d43b8b8..cae12d9 100644
  	if (!freerdp_settings_set_bool(settings, FreeRDP_GrabMouse, TRUE))
  		return FALSE;
  
-@@ -376,7 +578,7 @@ int ios_run_freerdp(freerdp *instance)
+@@ -342,6 +544,16 @@ static void ios_post_disconnect(freerdp *instance)
+ #pragma mark -
+ #pragma mark Running the connection
+ 
++static BOOL ios_round_trip_time_requested(rdpAutoDetect *autodetect, RDP_TRANSPORT_TYPE transport,
++                                          UINT16 requestType, UINT16 sequenceNumber)
++{
++	(void)transport;
++	(void)requestType;
++	(void)sequenceNumber;
++	outage_watch_ping(&((mfContext *)autodetect->context)->mfi->outage);
++	return TRUE;
++}
++
+ static BOOL ios_reconnect(freerdp *instance)
+ {
+ 	mfInfo *mfi = MFI_FROM_INSTANCE(instance);
+@@ -351,6 +563,17 @@ static BOOL ios_reconnect(freerdp *instance)
+ 	if (!client_auto_reconnect_ex(instance, nullptr))
+ 		return FALSE;
+ 
++	// the new connection sends pictures, even to an app in the background
++	rdpContext *context = instance->context;
++	if (mfi->background && context->gdi &&
++	    freerdp_settings_get_bool(context->settings, FreeRDP_SuppressOutput))
++	{
++		context->gdi->suppressOutput = FALSE;
++		if (!gdi_send_suppress_output(context->gdi, TRUE))
++			NSLog(@"Could not change RDP output state");
++	}
++
++	outage_watch_start(&mfi->outage);
+ 	mfi->connection_state = TSXConnectionConnected;
+ 	[mfi->session performSelectorOnMainThread:@selector(sessionDidReconnect)
+ 	                               withObject:nil
+@@ -364,6 +587,7 @@ int ios_run_freerdp(freerdp *instance)
+ 	mfInfo *mfi = context->mfi;
+ 	rdpChannels *channels = instance->context->channels;
+ 	mfi->connection_state = TSXConnectionConnecting;
++	instance->context->autodetect->RequestReceived = ios_round_trip_time_requested;
+ 
+ 	if (!freerdp_connect(instance))
+ 	{
+@@ -375,8 +599,10 @@ int ios_run_freerdp(freerdp *instance)
+ 		return MF_EXIT_CONN_CANCELED;
  
  	mfi->connection_state = TSXConnectionConnected;
++	outage_watch_start(&mfi->outage);
++	BOOL interrupted = FALSE;
  	// Connection main loop
 -	NSAutoreleasePool *pool;
 +	NSAutoreleasePool *pool = nil;
  
  	while (!freerdp_shall_disconnect_context(instance->context))
  	{
-@@ -385,14 +587,14 @@ int ios_run_freerdp(freerdp *instance)
+@@ -385,16 +611,16 @@ int ios_run_freerdp(freerdp *instance)
  		HANDLE handles[MAXIMUM_WAIT_OBJECTS] = WINPR_C_ARRAY_INIT;
  		pool = [[NSAutoreleasePool alloc] init];
  
@@ -2039,9 +2182,37 @@ index d43b8b8..cae12d9 100644
 -		handles[nCount++] = ios_events_get_handle(mfi);
 +		handles[nCount++] = mfi->handle;
  
- 		status = WaitForMultipleObjects(nCount, handles, FALSE, INFINITE);
+-		status = WaitForMultipleObjects(nCount, handles, FALSE, INFINITE);
++		status = WaitForMultipleObjects(nCount, handles, FALSE, 1000);
  
-@@ -409,18 +611,29 @@ int ios_run_freerdp(freerdp *instance)
+ 		if (WAIT_FAILED == status)
+ 		{
+@@ -403,24 +629,54 @@ int ios_run_freerdp(freerdp *instance)
+ 		}
+ 
+ 		// Check the libfreerdp fds
+-		if (!freerdp_check_event_handles(instance->context) && !ios_reconnect(instance))
++		BOOL connected = freerdp_check_event_handles(instance->context);
++		if (connected)
++		{
++			const ConnectionHealth health =
++			    outage_watch_check(&mfi->outage, instance->context, handles, nCount - 1);
++			if (health == CONNECTION_LOST)
++				connected = FALSE;
++			else if (interrupted != (health == CONNECTION_SILENT))
++			{
++				interrupted = !interrupted;
++				[mfi->session
++				    performSelectorOnMainThread:@selector(sessionNetworkInterrupted:)
++				                     withObject:[NSNumber numberWithBool:interrupted]
++				                  waitUntilDone:NO];
++			}
++		}
++		if (!connected)
++			interrupted = FALSE;
++		if (!connected && !ios_reconnect(instance))
+ 		{
+ 			NSLog(@"%s: freerdp_check_event_handles failed.", __func__);
  			break;
  		}
  
@@ -2063,6 +2234,7 @@ index d43b8b8..cae12d9 100644
 +			                               withObject:nil waitUntilDone:NO];
 +			if (mfi->unwanted || !freerdp_reconnect(instance))
 +				break;
++			outage_watch_start(&mfi->outage);
 +			mfi->connection_state = TSXConnectionConnected;
 +			[mfi->session performSelectorOnMainThread:@selector(sessionDidReconnect)
 +			                               withObject:nil waitUntilDone:NO];
@@ -2076,7 +2248,7 @@ index d43b8b8..cae12d9 100644
  	CGContextRelease(mfi->bitmap_context);
  	mfi->bitmap_context = nullptr;
  	mfi->connection_state = TSXConnectionDisconnected;
-@@ -449,7 +662,7 @@ static BOOL ios_client_new(freerdp *instance, rdpContext *context)
+@@ -449,7 +705,7 @@ static BOOL ios_client_new(freerdp *instance, rdpContext *context)
  	ctx->mfi->_context = context;
  	ctx->mfi->instance = instance;
  
@@ -2085,7 +2257,7 @@ index d43b8b8..cae12d9 100644
  		return FALSE;
  
  	instance->PreConnect = ios_pre_connect;
-@@ -471,7 +684,7 @@ static void ios_client_free(freerdp *instance, rdpContext *context)
+@@ -471,7 +727,7 @@ static void ios_client_free(freerdp *instance, rdpContext *context)
  		return;
  
  	mfi = ((mfContext *)context)->mfi;
@@ -2527,10 +2699,27 @@ index 9542c6b..9e57f68 100644
 +
  void ios_allocate_display_buffer(mfInfo* mfi);
 diff --git a/client/iOS/FreeRDP/ios_freerdp_ui.m b/client/iOS/FreeRDP/ios_freerdp_ui.m
-index 59eb05a..023f750 100644
+index 59eb05a..15aa641 100644
 --- a/client/iOS/FreeRDP/ios_freerdp_ui.m
 +++ b/client/iOS/FreeRDP/ios_freerdp_ui.m
-@@ -210,10 +210,7 @@ BOOL ios_ui_end_paint(rdpContext *context)
+@@ -158,8 +158,15 @@ SSIZE_T ios_ui_retry_dialog(freerdp *instance, const char *what, size_t current,
+ 		                               withObject:nil
+ 		                            waitUntilDone:NO];
+ 
++	// nobody can connect again by hand, so don't give up
++	if (mfi->background)
++	{
++		instance->CurrentReconnectCount = 0;
++		return 5000;
++	}
++
+ 	// delay before the next attempt, in ms
+-	return 5000;
++	return current < 10 ? 1000 : 5000;
+ }
+ 
+ #pragma mark -
+@@ -210,10 +217,7 @@ BOOL ios_ui_end_paint(rdpContext *context)
  	CGRect dirty_rect =
  	    CGRectMake(hwnd->invalid->x, hwnd->invalid->y, hwnd->invalid->w, hwnd->invalid->h);
  
@@ -2542,7 +2731,7 @@ index 59eb05a..023f750 100644
  
  	return TRUE;
  }
-@@ -246,6 +243,9 @@ BOOL ios_ui_resize_window(rdpContext *context)
+@@ -246,6 +250,9 @@ BOOL ios_ui_resize_window(rdpContext *context)
  #pragma mark -
  #pragma mark Clipboard
  
@@ -2552,7 +2741,7 @@ index 59eb05a..023f750 100644
  void ios_ui_set_clipboard_text(rdpContext *context, const char *text, size_t size)
  {
  	WINPR_ASSERT(context);
-@@ -283,6 +283,85 @@ char *ios_ui_get_clipboard_text(rdpContext *context)
+@@ -283,6 +290,85 @@ char *ios_ui_get_clipboard_text(rdpContext *context)
  	return result;
  }
  
@@ -2638,6 +2827,359 @@ index 59eb05a..023f750 100644
  #pragma mark -
  #pragma mark Exported
  
+diff --git a/client/iOS/FreeRDP/ios_outage.c b/client/iOS/FreeRDP/ios_outage.c
+new file mode 100644
+index 0000000..b64e121
+--- /dev/null
++++ b/client/iOS/FreeRDP/ios_outage.c
+@@ -0,0 +1,133 @@
++/*
++ RDP network outages
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#include "ios_outage.h"
++
++#include <arpa/inet.h>
++#include <ifaddrs.h>
++#include <net/if.h>
++#include <netinet/in.h>
++#include <string.h>
++#include <sys/socket.h>
++
++#include <winpr/synch.h>
++#include <winpr/sysinfo.h>
++
++// All in milliseconds
++#define PING_INTERVAL_MAX 2000
++#define SILENCE_MIN 3000
++// The server gives up after 60 seconds
++#define SILENCE_MAX 65000
++// The system waits longer and longer before it sends again. After such an outage, that can take
++// longer than a new connection, so what was sent has to arrive in this time.
++#define LONG_OUTAGE 8000
++#define ARRIVAL_MAX 1500
++
++// Whether the address is gone and there is another one to connect from
++static BOOL address_was_replaced(const char *address)
++{
++	struct ifaddrs *all = nullptr;
++	BOOL found = FALSE;
++	BOOL others = FALSE;
++
++	if (!address || getifaddrs(&all) != 0)
++		return FALSE;
++	for (const struct ifaddrs *item = all; item && !found; item = item->ifa_next)
++	{
++		char text[INET6_ADDRSTRLEN] = { 0 };
++		if (!item->ifa_addr || !(item->ifa_flags & IFF_UP) || (item->ifa_flags & IFF_LOOPBACK))
++			continue;
++		if (item->ifa_addr->sa_family == AF_INET)
++		{
++			const struct sockaddr_in *ipv4 = (const struct sockaddr_in *)item->ifa_addr;
++			if ((ntohl(ipv4->sin_addr.s_addr) >> 16) == 0xA9FE) // link-local
++				continue;
++			(void)inet_ntop(AF_INET, &ipv4->sin_addr, text, sizeof(text));
++		}
++		else if (item->ifa_addr->sa_family == AF_INET6)
++		{
++			const struct sockaddr_in6 *ipv6 = (const struct sockaddr_in6 *)item->ifa_addr;
++			if (IN6_IS_ADDR_LINKLOCAL(&ipv6->sin6_addr))
++				continue;
++			(void)inet_ntop(AF_INET6, &ipv6->sin6_addr, text, sizeof(text));
++		}
++		else
++			continue;
++		others = TRUE;
++		found = strcmp(text, address) == 0;
++	}
++	freeifaddrs(all);
++	return !found && others;
++}
++
++// What the other side has not confirmed yet
++static int unsent_bytes(const HANDLE *handles, DWORD count)
++{
++	for (DWORD i = 0; i < count; i++)
++	{
++		int bytes = 0;
++		socklen_t length = sizeof(bytes);
++		const int fd = GetEventFileDescriptor(handles[i]);
++		if (fd >= 0 && getsockopt(fd, SOL_SOCKET, SO_NWRITE, &bytes, &length) == 0)
++			return bytes;
++	}
++	return 0;
++}
++
++void outage_watch_start(OutageWatch *watch)
++{
++	*watch = (OutageWatch){ .receivedTime = GetTickCount64() };
++}
++
++void outage_watch_ping(OutageWatch *watch)
++{
++	const UINT64 now = GetTickCount64();
++	watch->pinged = now - watch->pingTime < PING_INTERVAL_MAX;
++	watch->pingTime = now;
++}
++
++ConnectionHealth outage_watch_check(OutageWatch *watch, const rdpContext *context,
++                                    const HANDLE *handles, DWORD count)
++{
++	const UINT64 now = GetTickCount64();
++	UINT64 received = 0;
++	(void)freerdp_get_stats(context->rdp, &received, nullptr, nullptr, nullptr);
++
++	const UINT64 silence = now - watch->receivedTime;
++	if (received != watch->received)
++	{
++		if (watch->silent && silence >= LONG_OUTAGE)
++		{
++			watch->returnTime = now;
++			watch->unsent = unsent_bytes(handles, count);
++		}
++		watch->silent = FALSE;
++		watch->received = received;
++		watch->receivedTime = now;
++	}
++	else if (watch->silent || (watch->pinged && silence >= SILENCE_MIN))
++	{
++		watch->silent = TRUE;
++		if (silence >= SILENCE_MAX ||
++		    address_was_replaced(
++		        freerdp_settings_get_string(context->settings, FreeRDP_ClientAddress)))
++			return CONNECTION_LOST;
++		return CONNECTION_SILENT;
++	}
++
++	if (watch->returnTime != 0)
++	{
++		const int unsent = unsent_bytes(handles, count);
++		if (unsent == 0 || unsent < watch->unsent)
++			watch->returnTime = 0;
++		else if (now - watch->returnTime >= ARRIVAL_MAX)
++			return CONNECTION_LOST;
++		watch->unsent = unsent;
++	}
++	return CONNECTION_WORKS;
++}
+diff --git a/client/iOS/FreeRDP/ios_outage.h b/client/iOS/FreeRDP/ios_outage.h
+new file mode 100644
+index 0000000..47de2e9
+--- /dev/null
++++ b/client/iOS/FreeRDP/ios_outage.h
+@@ -0,0 +1,42 @@
++/*
++ RDP network outages
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#ifndef FREERDP_CLIENT_IOS_OUTAGE_H
++#define FREERDP_CLIENT_IOS_OUTAGE_H
++
++#include <freerdp/freerdp.h>
++
++typedef enum
++{
++	CONNECTION_WORKS,
++	CONNECTION_SILENT, // may come back
++	CONNECTION_LOST    // connecting again is faster than to wait
++} ConnectionHealth;
++
++typedef struct
++{
++	UINT64 pingTime;
++	BOOL pinged; // all the time, so silence is not just a desktop without changes
++	UINT64 received;
++	UINT64 receivedTime;
++	BOOL silent;
++	UINT64 returnTime; // after a long outage, until something sent has arrived
++	int unsent;
++} OutageWatch;
++
++// for each new connection
++void outage_watch_start(OutageWatch *watch);
++
++// the server measures the round trip time
++void outage_watch_ping(OutageWatch *watch);
++
++// at least once a second, with the event handles of the connection
++ConnectionHealth outage_watch_check(OutageWatch *watch, const rdpContext *context,
++                                    const HANDLE *handles, DWORD count);
++
++#endif /* FREERDP_CLIENT_IOS_OUTAGE_H */
+diff --git a/client/iOS/Misc/BackgroundAudio.h b/client/iOS/Misc/BackgroundAudio.h
+new file mode 100644
+index 0000000..0b63835
+--- /dev/null
++++ b/client/iOS/Misc/BackgroundAudio.h
+@@ -0,0 +1,18 @@
++/*
++ Keeps the app running in the background
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#import <Foundation/Foundation.h>
++
++// Plays silence, because the system suspends apps without sound and closes their connections.
++// Other apps keep their sound.
++@interface BackgroundAudio : NSObject
++
++- (void)startWithLimit:(NSTimeInterval)seconds;
++- (void)stop;
++
++@end
+diff --git a/client/iOS/Misc/BackgroundAudio.m b/client/iOS/Misc/BackgroundAudio.m
+new file mode 100644
+index 0000000..01258ff
+--- /dev/null
++++ b/client/iOS/Misc/BackgroundAudio.m
+@@ -0,0 +1,136 @@
++/*
++ Keeps the app running in the background
++
++ This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ If a copy of the MPL was not distributed with this file, You can obtain one at
++ http://mozilla.org/MPL/2.0/.
++ */
++
++#import "BackgroundAudio.h"
++
++#import <AVFoundation/AVFoundation.h>
++
++#define SAMPLE_RATE 8000
++
++@implementation BackgroundAudio
++{
++	AVAudioPlayer *_player;
++	NSTimer *_limit;
++	// to restore, nil if it was not changed
++	AVAudioSessionCategory _previousCategory;
++	AVAudioSessionCategoryOptions _previousOptions;
++}
++
++// A second of silence, 16 bit mono
++static NSData *silence(void)
++{
++	const uint32_t length = SAMPLE_RATE * 2;
++	const struct
++	{
++		char riff[4];
++		uint32_t size;
++		char wave[8];
++		uint32_t formatSize;
++		uint16_t format, channels;
++		uint32_t rate, bytesPerSecond;
++		uint16_t frameSize, bits;
++		char data[4];
++		uint32_t dataSize;
++	} header = { { 'R', 'I', 'F', 'F' },
++		         36 + length,
++		         { 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ' },
++		         16,
++		         1,
++		         1,
++		         SAMPLE_RATE,
++		         SAMPLE_RATE * 2,
++		         2,
++		         16,
++		         { 'd', 'a', 't', 'a' },
++		         length };
++	_Static_assert(sizeof(header) == 44, "unexpected padding");
++	NSMutableData *file = [NSMutableData dataWithBytes:&header length:sizeof(header)];
++	[file increaseLengthBy:length];
++	return file;
++}
++
++- (void)startWithLimit:(NSTimeInterval)seconds
++{
++	[self stop];
++
++	NSError *error = nil;
++	AVAudioSession *session = [AVAudioSession sharedInstance];
++	// The one for the microphone is already suitable
++	if (![[session category] isEqualToString:AVAudioSessionCategoryPlayAndRecord])
++	{
++		_previousCategory = [[session category] copy];
++		_previousOptions = [session categoryOptions];
++		if (![session setCategory:AVAudioSessionCategoryPlayback
++		              withOptions:AVAudioSessionCategoryOptionMixWithOthers
++		                    error:&error])
++			NSLog(@"Failed to set the audio category for the background: %@", error);
++	}
++
++	_player = [[AVAudioPlayer alloc] initWithData:silence() error:&error];
++	[_player setNumberOfLoops:-1];
++	if (![session setActive:YES error:&error] || ![_player play])
++		NSLog(@"Failed to play in the background: %@", error);
++
++	[[NSNotificationCenter defaultCenter] addObserver:self
++	                                         selector:@selector(audioInterrupted:)
++	                                             name:AVAudioSessionInterruptionNotification
++	                                           object:nil];
++	// not retained, so that it doesn't keep this object
++	__block BackgroundAudio *audio = self;
++	_limit = [[NSTimer scheduledTimerWithTimeInterval:seconds
++	                                          repeats:NO
++	                                            block:^(NSTimer *timer) {
++		                                            (void)timer;
++		                                            [audio stop];
++	                                            }] retain];
++}
++
++- (void)audioInterrupted:(NSNotification *)notification
++{
++	NSNumber *type = [notification userInfo][AVAudioSessionInterruptionTypeKey];
++	if ([type unsignedIntegerValue] == AVAudioSessionInterruptionTypeBegan)
++		return;
++	dispatch_async(dispatch_get_main_queue(), ^{
++		(void)[[AVAudioSession sharedInstance] setActive:YES error:nil];
++		[_player play];
++	});
++}
++
++- (void)stop
++{
++	[_limit invalidate];
++	[_limit release];
++	_limit = nil;
++	if (!_player)
++		return;
++
++	[[NSNotificationCenter defaultCenter] removeObserver:self];
++	[_player stop];
++	[_player release];
++	_player = nil;
++
++	// The microphone may have been turned on since
++	AVAudioSession *session = [AVAudioSession sharedInstance];
++	if (_previousCategory && [[session category] isEqualToString:AVAudioSessionCategoryPlayback])
++	{
++		// While it is active, the default category would stop the sound of other apps. The sound of
++		// the session starts again by itself.
++		(void)[session setActive:NO error:nil];
++		(void)[session setCategory:_previousCategory withOptions:_previousOptions error:nil];
++	}
++	[_previousCategory release];
++	_previousCategory = nil;
++}
++
++- (void)dealloc
++{
++	[self stop];
++	[super dealloc];
++}
++
++@end
 diff --git a/client/iOS/Misc/EdgePlacement.c b/client/iOS/Misc/EdgePlacement.c
 new file mode 100644
 index 0000000..1a2ebf7
@@ -3148,7 +3690,7 @@ index 5768b57..ba9af6b 100644
  {
  	if ([[self delegate] respondsToSelector:@selector(modifiersChangedForKeyboard:)])
 diff --git a/client/iOS/Models/RDPSession.h b/client/iOS/Models/RDPSession.h
-index f49df81..6514edc 100644
+index f49df81..ffb012c 100644
 --- a/client/iOS/Models/RDPSession.h
 +++ b/client/iOS/Models/RDPSession.h
 @@ -10,8 +10,10 @@
@@ -3188,7 +3730,12 @@ index f49df81..6514edc 100644
  - (void)session:(RDPSession *)session didFailToConnect:(int)reason;
  - (void)sessionWillConnect:(RDPSession *)session;
  - (void)sessionDidConnect:(RDPSession *)session;
-@@ -37,17 +55,20 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -33,21 +51,25 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ - (void)sessionDidDisconnect:(RDPSession *)session;
+ - (void)sessionWillReconnect:(RDPSession *)session;
+ - (void)sessionDidReconnect:(RDPSession *)session;
++- (void)session:(RDPSession *)session networkInterrupted:(BOOL)interrupted;
+ - (void)sessionDidActivateDisplayControl:(RDPSession *)session;
  - (void)sessionBitmapContextWillChange:(RDPSession *)session;
  - (void)sessionBitmapContextDidChange:(RDPSession *)session;
  - (void)session:(RDPSession *)session needsRedrawInRect:(CGRect)rect;
@@ -3209,7 +3756,7 @@ index f49df81..6514edc 100644
  
  @end
  
-@@ -69,6 +90,19 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -69,6 +91,19 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  
  	// flag if the session is suspended
  	BOOL _suspended;
@@ -3229,7 +3776,7 @@ index f49df81..6514edc 100644
  
  	// flag that specifies whether the RDP toolbar is visible
  	BOOL _toolbar_visible;
-@@ -78,7 +112,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -78,7 +113,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  @property(readonly) ComputerBookmark *bookmark;
  @property(assign) id<RDPSessionDelegate> delegate;
  @property(assign) BOOL toolbarVisible;
@@ -3240,7 +3787,7 @@ index f49df81..6514edc 100644
  @property(readonly) NSCondition *uiRequestCompleted;
  
  // initialize a new session with the given bookmark
-@@ -103,15 +140,31 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -103,15 +141,31 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  
  // send input event to the server
  - (void)sendInputEvent:(NSDictionary *)event;
@@ -3275,7 +3822,7 @@ index f49df81..6514edc 100644
  
  // handle cursor updated event
  - (void)setRemoteCursor:(RDPCursor *)cursor;
-@@ -119,8 +172,9 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -119,8 +173,9 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  - (void)hideRemoteCursor;
  - (void)setDefaultRemoteCursor;
  
@@ -3286,7 +3833,7 @@ index f49df81..6514edc 100644
  
  // get a small session screenshot
  - (UIImage *)getScreenshotWithSize:(CGSize)size;
-@@ -131,4 +185,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+@@ -131,4 +186,10 @@ extern NSString *TSXSessionDidFailToConnectNotification;
  // returns the session's name (usually the label of the bookmark the session was created with)
  - (NSString *)sessionName;
  
@@ -3298,7 +3845,7 @@ index f49df81..6514edc 100644
 +
  @end
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index 44048ef..408dd57 100644
+index 44048ef..0d1082b 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
 @@ -12,15 +12,41 @@
@@ -3343,7 +3890,15 @@ index 44048ef..408dd57 100644
  @interface RDPSession (Private)
  - (void)runSession;
  - (void)runSessionFinished:(NSNumber *)result;
-@@ -100,6 +126,9 @@ static void freeArguments(int argc, char **argv)
+@@ -33,6 +59,7 @@ NSString *TSXSessionDidFailToConnectNotification = @"TSXSessionDidFailToConnect"
+ - (void)sessionDidFailToConnect:(int)reason;
+ - (void)sessionWillReconnect;
+ - (void)sessionDidReconnect;
++- (void)sessionNetworkInterrupted:(NSNumber *)interrupted;
+ - (void)sessionDidActivateDisplayControl;
+ - (void)sessionBitmapContextWillChange;
+ - (void)sessionBitmapContextDidChange;
+@@ -100,6 +127,9 @@ static void freeArguments(int argc, char **argv)
  	_toolbar_visible = YES;
  	_freerdp = ios_freerdp_new();
  	_ui_request_completed = [[NSCondition alloc] init];
@@ -3353,7 +3908,7 @@ index 44048ef..408dd57 100644
  	BOOL connected_via_3g = ![bookmark conntectedViaWLAN];
  
  	if (!addArgument(&argc, &argv, "iFreeRDP"))
-@@ -162,24 +191,48 @@ static void freeArguments(int argc, char **argv)
+@@ -162,24 +192,48 @@ static void freeArguments(int argc, char **argv)
  			goto out_free;
  	}
  
@@ -3415,7 +3970,7 @@ index 44048ef..408dd57 100644
  
  	if (!addArgument(&argc, &argv, "/cache:bitmap:on,glyph:on"))
  		goto out_free;
-@@ -244,6 +297,10 @@ static void freeArguments(int argc, char **argv)
+@@ -244,6 +298,10 @@ static void freeArguments(int argc, char **argv)
  			break;
  	}
  
@@ -3426,7 +3981,18 @@ index 44048ef..408dd57 100644
  	// ts gateway settings
  	if ([_params boolForKey:@"enable_tsg_settings"])
  	{
-@@ -290,6 +347,10 @@ out_free:
+@@ -267,6 +325,10 @@ static void freeArguments(int argc, char **argv)
+ 	if (!addArgument(&argc, &argv, "/auto-reconnect"))
+ 		goto out_free;
+ 
++	// the first attempts follow each other quickly
++	if (!addArgument(&argc, &argv, "/auto-reconnect-max-retries:30"))
++		goto out_free;
++
+ 	status =
+ 	    freerdp_client_settings_parse_command_line(_freerdp->context->settings, argc, argv, FALSE);
+ 
+@@ -290,6 +352,10 @@ out_free:
  	[_params release];
  	[_ui_request_completed release];
  	ios_freerdp_free(_freerdp);
@@ -3437,7 +4003,7 @@ index 44048ef..408dd57 100644
  	[super dealloc];
  }
  
-@@ -306,6 +367,10 @@ out_free:
+@@ -306,6 +372,10 @@ out_free:
  	// Set Screen Size to automatic if width or height are still 0
  	rdpSettings *settings = _freerdp->context->settings;
  
@@ -3448,7 +4014,7 @@ index 44048ef..408dd57 100644
  	if (freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth) == 0 ||
  	    freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) == 0)
  	{
-@@ -392,20 +457,46 @@ out_free:
+@@ -392,20 +462,46 @@ out_free:
  #pragma mark -
  #pragma mark Input events
  
@@ -3499,15 +4065,13 @@ index 44048ef..408dd57 100644
  }
  
  - (void)sendMonitorLayoutWithSize:(CGSize)size
-@@ -420,10 +511,189 @@ out_free:
+@@ -420,10 +516,189 @@ out_free:
  #pragma mark -
  #pragma mark Server events (main thread)
  
 -- (void)setNeedsDisplayInRectAsValue:(NSValue *)rect_value
 +- (void)queueDamage:(CGRect)rect
- {
--	if ([[self delegate] respondsToSelector:@selector(session:needsRedrawInRect:)])
--		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
++{
 +	// Coalesce at the thread boundary, not just at the display link.
 +	@synchronized(self)
 +	{
@@ -3686,13 +4250,15 @@ index 44048ef..408dd57 100644
 +}
 +
 +- (void)sessionWillDisconnect
-+{
+ {
+-	if ([[self delegate] respondsToSelector:@selector(session:needsRedrawInRect:)])
+-		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
 +	if ([[self delegate] respondsToSelector:@selector(sessionWillDisconnect:)])
 +		[[self delegate] sessionWillDisconnect:self];
  }
  
  - (void)setRemoteCursor:(RDPCursor *)cursor
-@@ -456,9 +726,50 @@ out_free:
+@@ -456,9 +731,50 @@ out_free:
  		[[self delegate] session:self didChangeRemoteClipboardText:text];
  }
  
@@ -3743,7 +4309,7 @@ index 44048ef..408dd57 100644
  - (UIImage *)getScreenshotWithSize:(CGSize)size
  {
  	NSAssert([self mfi]->bitmap_context != nil,
-@@ -469,6 +780,7 @@ out_free:
+@@ -469,6 +785,7 @@ out_free:
  	CGContextScaleCTM(UIGraphicsGetCurrentContext(), 1.0, -1.0);
  	CGContextDrawImage(UIGraphicsGetCurrentContext(), CGRectMake(0, 0, size.width, size.height),
  	                   cgImage);
@@ -3751,7 +4317,7 @@ index 44048ef..408dd57 100644
  	UIImage *viewImage = UIGraphicsGetImageFromCurrentImageContext();
  	UIGraphicsEndImageContext();
  	CGImageRelease(cgImage);
-@@ -485,6 +797,194 @@ out_free:
+@@ -485,6 +802,194 @@ out_free:
  	return _name;
  }
  
@@ -3946,7 +4512,20 @@ index 44048ef..408dd57 100644
  @end
  
  #pragma mark -
-@@ -588,6 +1088,7 @@ out_free:
+@@ -555,6 +1060,12 @@ out_free:
+ 		[[self delegate] sessionDidReconnect:self];
+ }
+ 
++- (void)sessionNetworkInterrupted:(NSNumber *)interrupted
++{
++	if ([[self delegate] respondsToSelector:@selector(session:networkInterrupted:)])
++		[[self delegate] session:self networkInterrupted:[interrupted boolValue]];
++}
++
+ - (void)sessionDidActivateDisplayControl
+ {
+ 	if ([[self delegate] respondsToSelector:@selector(sessionDidActivateDisplayControl:)])
+@@ -588,6 +1099,7 @@ out_free:
  
  - (void)sessionBitmapContextWillChange
  {
@@ -3954,7 +4533,7 @@ index 44048ef..408dd57 100644
  	if ([[self delegate] respondsToSelector:@selector(sessionBitmapContextWillChange:)])
  		[[self delegate] sessionBitmapContextWillChange:self];
  }
-@@ -616,4 +1117,10 @@ out_free:
+@@ -616,4 +1128,10 @@ out_free:
  		[[self delegate] session:self requestsClipboardTextWithParams:params];
  }
  
@@ -4072,7 +4651,7 @@ index ce538a3..7074b11 100644
              <color red="0.0" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
          </systemColor>
 diff --git a/client/iOS/Resources/en.lproj/Localizable.strings b/client/iOS/Resources/en.lproj/Localizable.strings
-index 1ef6d90..95e2a2e 100644
+index 1ef6d90..dc5dc83 100644
 --- a/client/iOS/Resources/en.lproj/Localizable.strings
 +++ b/client/iOS/Resources/en.lproj/Localizable.strings
 @@ -82,6 +82,12 @@
@@ -4088,7 +4667,17 @@ index 1ef6d90..95e2a2e 100644
  /* 'Domain': Bookmark domain
     Credentials Input Domain hint */
  "Domain" = "Domain";
-@@ -132,12 +138,21 @@
+@@ -89,6 +95,9 @@
+ /* Button title 'Done' */
+ "Done" = "Done";
+ 
++/* 'Early Display': Bookmark picture display settings */
++"Early Display (Beta)" = "Early Display (Beta)";
++
+ /* Edit Bookmark title */
+ "Edit Bookmark" = "Edit Bookmark";
+ 
+@@ -132,12 +141,21 @@
  /* Invert Scrolling UI setting */
  "Invert Scrolling" = "Invert Scrolling";
  
@@ -4110,7 +4699,7 @@ index 1ef6d90..95e2a2e 100644
  /* Login Button
     TSX Connect login button */
  "Login" = "Login";
-@@ -148,6 +163,9 @@
+@@ -148,6 +166,9 @@
  /* Menu Animations performance setting */
  "Menu Animation" = "Menu Animation";
  
@@ -4120,7 +4709,7 @@ index 1ef6d90..95e2a2e 100644
  /* 'My Computers': section manual bookmarks header */
  "My Computers" = "My Computers";
  
-@@ -166,6 +184,9 @@
+@@ -166,6 +187,9 @@
  /* TSXConnect Online */
  "Online" = "Online";
  
@@ -4130,7 +4719,7 @@ index 1ef6d90..95e2a2e 100644
  /* Open link in browser (with link as parameter) */
  "Open [%@] in Browser?" = "Open [%@] in Browser?";
  
-@@ -219,11 +240,20 @@
+@@ -219,11 +243,20 @@
  /* Server Certificate Handling section title */
  "Server Certificate Handling" = "Server Certificate Handling";
  
@@ -4150,6 +4739,16 @@ index 1ef6d90..95e2a2e 100644
 +
  /* Swap Mouse Button UI setting */
  "Swap Mouse Buttons" = "Swap Mouse Buttons";
+ 
+@@ -259,6 +292,9 @@
+ /* Use Themes performance setting */
+ "Visual Styles" = "Visual Styles";
+ 
++/* Connecting progress view - outage label */
++"Waiting for Network" = "Waiting for Network";
++
+ /* Custom Screen Width */
+ "Width" = "Width";
  
 diff --git a/client/iOS/Views/RDPCursor.m b/client/iOS/Views/RDPCursor.m
 index d8a8920..2ca1726 100644
@@ -4731,15 +5330,17 @@ index e87d93d..0000000
 -
 -@end
 diff --git a/client/iOS/Views/RDPSessionView.h b/client/iOS/Views/RDPSessionView.h
-index 722bccc..d91cbf8 100644
+index 722bccc..f9677f3 100644
 --- a/client/iOS/Views/RDPSessionView.h
 +++ b/client/iOS/Views/RDPSessionView.h
-@@ -19,14 +19,25 @@
+@@ -19,14 +19,27 @@
  }
  
  @property(nonatomic, assign) BOOL hardwareKeyboardActive;
 +// show scrolled content at its new place without waiting for the server
 +@property(nonatomic, assign) BOOL predictsScrolling;
++// show pictures one refresh earlier, at a lower frame rate, needs iPadOS 18
++@property(nonatomic, assign) BOOL showsPicturesEarly;
  
  - (void)setSession:(RDPSession *)session;
  - (void)prepareForBitmapContextChange;
@@ -4764,7 +5365,7 @@ index 722bccc..d91cbf8 100644
  
  @end
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 71f36d9..eeec4c0 100644
+index 71f36d9..9d41510 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
 @@ -11,13 +11,20 @@
@@ -4788,7 +5389,7 @@ index 71f36d9..eeec4c0 100644
  @class RDPSessionView;
  
  @interface RDPSessionDisplayLinkTarget : NSObject
-@@ -34,21 +41,55 @@
+@@ -34,21 +41,56 @@
  	id<MTLDevice> _metalDevice;
  	id<MTLCommandQueue> _commandQueue;
  	id<MTLRenderPipelineState> _pipelineState;
@@ -4837,6 +5438,7 @@ index 71f36d9..eeec4c0 100644
  - (void)configureMetal;
  - (void)configureDesktopTexture;
 +- (void)updateRemoteCursorFrame;
++- (void)showUpdatesEarly;
 +- (void)showCursorEarly;
  - (void)scheduleRender;
  - (void)renderDisplayLink:(CADisplayLink *)displayLink;
@@ -4845,7 +5447,7 @@ index 71f36d9..eeec4c0 100644
  @end
  
  @implementation RDPSessionDisplayLinkTarget
-@@ -83,6 +124,7 @@
+@@ -83,6 +125,7 @@
  - (void)setSession:(RDPSession *)session
  {
  	_session = session;
@@ -4853,7 +5455,7 @@ index 71f36d9..eeec4c0 100644
  	[self configureDesktopTexture];
  	[self setNeedsDisplayInRemoteRect:[self bounds]];
  }
-@@ -99,65 +141,155 @@
+@@ -99,65 +142,173 @@
  	_session = nil;
  	_pendingDirtyRect = CGRectNull;
  	_hasPendingDirtyRect = NO;
@@ -4911,15 +5513,37 @@ index 71f36d9..eeec4c0 100644
  	[self updateRemoteCursorFrame];
 +	if (moved && ![_cursorImageView isHidden])
 +		[self showCursorEarly];
+ }
+ 
+-- (void)showRemoteCursor
++- (void)setShowsPicturesEarly:(BOOL)early
+ {
+-	if ([_cursorImageView image])
+-		[_cursorImageView setHidden:NO];
++	if (@available(iOS 18.0, *))
++	{
++		_showsPicturesEarly = early;
++		// Only what is part of a screen update can be shown early
++		[(CAMetalLayer *)[self layer] setPresentsWithTransaction:early];
++		if (early)
++			[self showUpdatesEarly];
++	}
+ }
+ 
+-- (void)hideRemoteCursor
++- (void)showCursorEarly
+ {
+-	[_cursorImageView setHidden:YES];
++	_cursorMoved = CACurrentMediaTime();
++	[self showUpdatesEarly];
 +}
 +
-+// Without this, the system shows each move one refresh later. It takes more power, and pictures
-+// gain nothing from it, so it ends with the first update after the cursor came to rest.
-+- (void)showCursorEarly
++// Without this, the system shows each update one refresh later. It takes more power, so for the
++// cursor it ends with the first update after the cursor came to rest.
++- (void)showUpdatesEarly
 +{
 +	if (@available(iOS 18.0, *))
 +	{
-+		_cursorMoved = CACurrentMediaTime();
 +		if (!_updateLink)
 +		{
 +			UIUpdateLink *link = [UIUpdateLink updateLinkForView:self];
@@ -4928,7 +5552,8 @@ index 71f36d9..eeec4c0 100644
 +			[link addActionToPhase:[UIUpdateActionPhase afterCATransactionCommit]
 +			               handler:^(UIUpdateLink *updateLink, UIUpdateInfo *info) {
 +				               (void)info;
-+				               if (CACurrentMediaTime() - view->_cursorMoved > CURSOR_REST_TIME)
++				               if (!view->_showsPicturesEarly &&
++				                   CACurrentMediaTime() - view->_cursorMoved > CURSOR_REST_TIME)
 +					               [updateLink setEnabled:NO];
 +			               }];
 +			_updateLink = [link retain];
@@ -4936,21 +5561,16 @@ index 71f36d9..eeec4c0 100644
 +		if (![(UIUpdateLink *)_updateLink isEnabled])
 +			[(UIUpdateLink *)_updateLink setEnabled:YES];
 +	}
- }
- 
--- (void)showRemoteCursor
++}
++
 +- (void)forgetRemoteCursorPosition
- {
--	if ([_cursorImageView image])
--		[_cursorImageView setHidden:NO];
++{
 +	_hasCursorPosition = NO;
 +	[self updateRemoteCursorFrame];
- }
- 
--- (void)hideRemoteCursor
++}
++
 +- (void)sendFinger:(NSUInteger)slot phase:(NSString *)phase
- {
--	[_cursorImageView setHidden:YES];
++{
 +	[_session sendFinger:(UINT16)_fingerIDs[slot] phase:phase position:_lastPoints[slot]];
 +}
 +
@@ -4964,12 +5584,10 @@ index 71f36d9..eeec4c0 100644
 +		[_fingers[i] release];
 +		_fingers[i] = nil;
 +	}
- }
- 
--- (void)setDefaultRemoteCursor
++}
++
 +- (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSString *)phase
- {
--	[self setRemoteCursor:[RDPCursor defaultCursor]];
++{
 +	if (![_session nativeTouchAvailable])
 +		return;
 +
@@ -5027,15 +5645,17 @@ index 71f36d9..eeec4c0 100644
 +- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
 +{
 +	[self forwardTouches:touches phase:@"up"];
-+}
-+
+ }
+ 
+-- (void)setDefaultRemoteCursor
 +- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
-+{
+ {
+-	[self setRemoteCursor:[RDPCursor defaultCursor]];
 +	[self forwardTouches:touches phase:@"cancel"];
  }
  
  - (void)configureMetal
-@@ -191,6 +323,92 @@
+@@ -191,6 +342,92 @@
  	     "  constexpr sampler textureSampler(address::clamp_to_edge, filter::linear);\n"
  	     "  float4 color = desktop.sample(textureSampler, in.texCoord);\n"
  	     "  return float4(color.rgb, 1.0);\n"
@@ -5128,7 +5748,7 @@ index 71f36d9..eeec4c0 100644
  	     "}\n";
  
  	NSError *error = nil;
-@@ -211,6 +429,13 @@
+@@ -211,6 +448,13 @@
  	[descriptor setFragmentFunction:fragmentFunction];
  	[[descriptor colorAttachments][0] setPixelFormat:MTLPixelFormatBGRA8Unorm];
  	_pipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -5142,7 +5762,7 @@ index 71f36d9..eeec4c0 100644
  	[vertexFunction release];
  	[fragmentFunction release];
  	[library release];
-@@ -221,16 +446,78 @@
+@@ -221,16 +465,78 @@
  		return;
  	}
  
@@ -5222,7 +5842,7 @@ index 71f36d9..eeec4c0 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  
-@@ -248,16 +535,20 @@
+@@ -248,16 +554,20 @@
  	                                                       width:width
  	                                                      height:height
  	                                                   mipmapped:NO];
@@ -5244,7 +5864,7 @@ index 71f36d9..eeec4c0 100644
  	[_desktopTexture release];
  	_desktopTexture = nil;
  }
-@@ -272,15 +563,54 @@
+@@ -272,15 +582,54 @@
  	if (CGRectIsNull(rect) || CGRectIsEmpty(rect))
  		return;
  
@@ -5293,7 +5913,7 @@ index 71f36d9..eeec4c0 100644
 +	[_displayLink setPaused:NO];
 +	// Pictures that follow each other are drawn with the display link, to show them evenly.
 +	// The first one after a pause may still be in time for the next refresh.
-+	if (CACurrentMediaTime() - _lastDrawTime < DRAWING_PAUSE)
++	if (_showsPicturesEarly || CACurrentMediaTime() - _lastDrawTime < DRAWING_PAUSE)
 +		return;
 +	_drawsAtOnce = YES;
 +	[self renderDisplayLink:_displayLink];
@@ -5301,7 +5921,7 @@ index 71f36d9..eeec4c0 100644
  }
  
  - (void)didMoveToWindow
-@@ -289,27 +619,99 @@
+@@ -289,27 +638,99 @@
  	[self scheduleRender];
  }
  
@@ -5340,7 +5960,9 @@ index 71f36d9..eeec4c0 100644
 +		rects = [[_metalDevice newBufferWithBytes:picture->rects
 +		                                   length:length
 +		                                  options:MTLResourceStorageModeShared] autorelease];
-+
+ 
+-	_drawableSize = drawableSize;
+-	[metalLayer setDrawableSize:drawableSize];
 +	id<MTLRenderCommandEncoder> encoder = nil;
 +	if (textures[0] && textures[1] && (rects || length <= 4096))
 +	{
@@ -5358,8 +5980,9 @@ index 71f36d9..eeec4c0 100644
 +		return NO;
 +	}
  
--	_drawableSize = drawableSize;
--	[metalLayer setDrawableSize:drawableSize];
+-	if (_desktopTexture)
+-		[self setNeedsDisplayInRemoteRect:CGRectMake(0, 0, [_desktopTexture width],
+-		                                             [_desktopTexture height])];
 +	const float target[4] = { (float)picture->origin.x, (float)picture->origin.y,
 +		                      (float)[_desktopTexture width], (float)[_desktopTexture height] };
 +	[encoder setRenderPipelineState:_picturePipeline];
@@ -5377,10 +6000,7 @@ index 71f36d9..eeec4c0 100644
 +	            vertexCount:4
 +	          instanceCount:picture->count];
 +	[encoder endEncoding];
- 
--	if (_desktopTexture)
--		[self setNeedsDisplayInRemoteRect:CGRectMake(0, 0, [_desktopTexture width],
--		                                             [_desktopTexture height])];
++
 +	// The decoder must not reuse the memory before the GPU has read it.
 +	CVMetalTextureRef luma = planes[0];
 +	CVMetalTextureRef chroma = planes[1];
@@ -5414,7 +6034,7 @@ index 71f36d9..eeec4c0 100644
  	{
  		[_displayLink setPaused:YES];
  		return;
-@@ -323,29 +725,52 @@
+@@ -323,29 +744,52 @@
  		return;
  	}
  
@@ -5487,7 +6107,7 @@ index 71f36d9..eeec4c0 100644
  
  	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
  	[[pass colorAttachments][0] setTexture:[drawable texture]];
-@@ -353,17 +778,66 @@
+@@ -353,17 +797,72 @@
  	[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
  	[[pass colorAttachments][0] setClearColor:MTLClearColorMake(0.0, 0.0, 0.0, 1.0)];
  
@@ -5551,16 +6171,22 @@ index 71f36d9..eeec4c0 100644
 +	        [self scheduleRender];
 +	    });
 +	}];
-+	if (encoded)
++	const BOOL withTransaction = [metalLayer presentsWithTransaction];
++	if (encoded && !withTransaction)
 +		[commandBuffer presentDrawable:drawable];
  	[commandBuffer commit];
 -
 -	if (!_hasPendingDirtyRect)
 -		[_displayLink setPaused:YES];
++	if (encoded && withTransaction)
++	{
++		[commandBuffer waitUntilScheduled];
++		[drawable present];
++	}
  }
  
  static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
-@@ -497,9 +971,18 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+@@ -497,9 +996,18 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
  	[_displayLinkTarget release];
  	[_desktopTexture release];
  	[_pipelineState release];
