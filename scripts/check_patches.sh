@@ -29,6 +29,8 @@ if cmake --build build/ios.client.build --config Release -- -jobs "$(sysctl -n h
   echo "[PASS] compiles on its own, $(grep -c CompileC "${log}" || true) files compiled"
 else
   echo "[FAIL] does not compile on its own"
-  grep -E "error:" "${log}" | sort -u | head -30 || true
+  grep -iE "error[: ]|\*\*\*" "${log}" | sort -u | head -30 || true
+  echo "--- the last lines of the build log"
+  tail -40 "${log}"
 fi
 grep -E "(RDPSession|ios_freerdp|h264|av1|gfx)[^ ]*:[0-9]+:[0-9]+: (warning|error)" "${log}" | sort -u || true
