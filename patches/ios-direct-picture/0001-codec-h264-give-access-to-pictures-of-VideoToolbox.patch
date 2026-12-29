@@ -1,7 +1,7 @@
-From 8f0e06d79ce6998c4208029d60469ab95b1a5ffb Mon Sep 17 00:00:00 2001
+From 58092872f2fb3f8698edd0097332d7cf2ff09cee Mon Sep 17 00:00:00 2001
 From: Tim-Zhang591741 <162634712+Tim-Zhang591741@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 14:40:21 +0800
-Subject: [PATCH 1/4] [codec,h264] give access to pictures of VideoToolbox
+Subject: [PATCH 1/5] [codec,h264] give access to pictures of VideoToolbox
 
 VideoToolbox decodes to memory the GPU can read, but the picture was
 always converted to RGB on the CPU. With the new option
@@ -15,8 +15,8 @@ be converted later. Other decoders and AVC444 work as before.
  include/freerdp/codec/h264.h         | 37 +++++++++++++
  libfreerdp/codec/h264.c              | 78 +++++++++++++++++++---------
  libfreerdp/codec/h264.h              |  3 ++
- libfreerdp/codec/h264_videotoolbox.m | 56 ++++++++++++++------
- 4 files changed, 134 insertions(+), 40 deletions(-)
+ libfreerdp/codec/h264_videotoolbox.m | 58 +++++++++++++++------
+ 4 files changed, 135 insertions(+), 41 deletions(-)
 
 diff --git a/include/freerdp/codec/h264.h b/include/freerdp/codec/h264.h
 index 2057f90..a563236 100644
@@ -74,7 +74,7 @@ index 2057f90..a563236 100644
  
  	WINPR_ATTR_MALLOC(h264_context_free, 1)
 diff --git a/libfreerdp/codec/h264.c b/libfreerdp/codec/h264.c
-index 3240d62..d179909 100644
+index 3240d62..76e233a 100644
 --- a/libfreerdp/codec/h264.c
 +++ b/libfreerdp/codec/h264.c
 @@ -131,6 +131,7 @@ void h264_set_decoded_i420(H264_CONTEXT* h264, BYTE* const plane[3], const UINT3
@@ -186,8 +186,8 @@ index 3240d62..d179909 100644
 -	if (!yuv420_context_decode(h264->yuv, pYUVData, h264->iStride, h264->YUVHeight, DstFormat,
 -	                           pDstData, nDstStep, regionRects, numRegionRects))
 +	/* the caller converts what it needs, see h264_context_get_picture */
-+	if (!h264->picture && !h264_convert_picture(h264, DstFormat, pDstData, nDstStep, regionRects,
-+	                                            numRegionRects))
++	if (!h264->picture &&
++	    !h264_convert_picture(h264, DstFormat, pDstData, nDstStep, regionRects, numRegionRects))
  		return -1002;
  
  	h264->lastDecode.status = FREERDP_DECODE_PICTURE;
@@ -226,7 +226,7 @@ index d77a90d..c0a50cf 100644
  	};
  
 diff --git a/libfreerdp/codec/h264_videotoolbox.m b/libfreerdp/codec/h264_videotoolbox.m
-index 4226b18..a175745 100644
+index 4226b18..518217c 100644
 --- a/libfreerdp/codec/h264_videotoolbox.m
 +++ b/libfreerdp/codec/h264_videotoolbox.m
 @@ -318,8 +318,11 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
@@ -250,7 +250,7 @@ index 4226b18..a175745 100644
 -	if (!pixel)
 +	CFDictionaryRef surface =
 +	    CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
-+	                       &kCFTypeDictionaryValueCallBacks);
++		                   &kCFTypeDictionaryValueCallBacks);
 +	if (!pixel || !surface)
  	{
 +		if (pixel)
@@ -264,12 +264,13 @@ index 4226b18..a175745 100644
 -	const void *values[] = { pixel };
 +	/* the last two let Metal read the pictures */
 +	const void *keys[] = { kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferIOSurfacePropertiesKey,
-+		                   kCVPixelBufferMetalCompatibilityKey };
++	                       kCVPixelBufferMetalCompatibilityKey };
 +	const void *values[] = { pixel, surface, kCFBooleanTrue };
  	CFDictionaryRef attributes =
 -	    CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
+-	                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 +	    CFDictionaryCreate(kCFAllocatorDefault, keys, values, h264->hwPicture ? 3 : 1,
- 	                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++		                   &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
  	CFRelease(pixel);
 +	CFRelease(surface);
  	if (!attributes)

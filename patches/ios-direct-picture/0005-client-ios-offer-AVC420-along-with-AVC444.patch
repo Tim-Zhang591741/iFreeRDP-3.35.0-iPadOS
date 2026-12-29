@@ -1,0 +1,27 @@
+From a4cd95e9f84c28b7a4198e9c52ff7ea639f13c70 Mon Sep 17 00:00:00 2001
+From: Tim-Zhang591741 <162634712+Tim-Zhang591741@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:52:50 +0800
+Subject: [PATCH 5/5] [client,ios] offer AVC420 along with AVC444
+
+Since commit 40ae111d3 the client only offers H.264 if both are enabled, so the H.264 setting had
+no effect.
+---
+ client/iOS/Models/RDPSession.m | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
+index e8b0693..9373e91 100644
+--- a/client/iOS/Models/RDPSession.m
++++ b/client/iOS/Models/RDPSession.m
+@@ -186,7 +186,7 @@ static void freeArguments(int argc, char **argv)
+ 			goto out_free;
+ 
+ 	if ([_params boolForKey:@"perf_h264" with3GEnabled:connected_via_3g])
+-		if (!addArgument(&argc, &argv, "/gfx:AVC444"))
++		if (!addArgument(&argc, &argv, "/gfx:AVC444,AVC420"))
+ 			goto out_free;
+ 
+ 	if (![_params boolForKey:@"perf_remotefx" with3GEnabled:connected_via_3g] &&
+-- 
+2.55.0
+

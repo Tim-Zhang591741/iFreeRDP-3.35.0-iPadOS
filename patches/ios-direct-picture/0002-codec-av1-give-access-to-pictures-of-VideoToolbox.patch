@@ -1,7 +1,7 @@
-From 13df383b7c94672de7a1841a9aa8d231c14381dc Mon Sep 17 00:00:00 2001
+From b32584d0e8a6463b6b500cac7e389fb214b5ce80 Mon Sep 17 00:00:00 2001
 From: Tim-Zhang591741 <162634712+Tim-Zhang591741@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 14:40:21 +0800
-Subject: [PATCH 2/4] [codec,av1] give access to pictures of VideoToolbox
+Subject: [PATCH 2/5] [codec,av1] give access to pictures of VideoToolbox
 
 Add the same option and functions as for H.264. The software decoder
 still converts its pictures, also when it takes over from VideoToolbox.
@@ -222,7 +222,7 @@ index 3de4b2c..b3d22db 100644
 +}
  #endif
 diff --git a/libfreerdp/codec/av1_videotoolbox.c b/libfreerdp/codec/av1_videotoolbox.c
-index 2604e32..43db13c 100644
+index 2604e32..6f3390c 100644
 --- a/libfreerdp/codec/av1_videotoolbox.c
 +++ b/libfreerdp/codec/av1_videotoolbox.c
 @@ -60,16 +60,16 @@ struct S_AV1_VT
@@ -291,18 +291,18 @@ index 2604e32..43db13c 100644
 -	    pfNumber ? av1_vt_dictionary(kCVPixelBufferPixelFormatTypeKey, pfNumber) : nullptr;
 +	CFDictionaryRef surface =
 +	    CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
-+	                       &kCFTypeDictionaryValueCallBacks);
++		                   &kCFTypeDictionaryValueCallBacks);
 +	CFDictionaryRef attributes = nullptr;
 +	if (pfNumber && surface)
 +	{
 +		/* the last two let Metal read the pictures */
 +		const void* keys[] = { kCVPixelBufferPixelFormatTypeKey,
-+			                   kCVPixelBufferIOSurfacePropertiesKey,
-+			                   kCVPixelBufferMetalCompatibilityKey };
++		                       kCVPixelBufferIOSurfacePropertiesKey,
++		                       kCVPixelBufferMetalCompatibilityKey };
 +		const void* values[] = { pfNumber, surface, kCFBooleanTrue };
-+		attributes = CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
-+		                                &kCFTypeDictionaryKeyCallBacks,
-+		                                &kCFTypeDictionaryValueCallBacks);
++		attributes =
++		    CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
++			                   &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 +	}
  	CFDictionaryRef specification = av1_vt_dictionary(
  	    kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder, kCFBooleanTrue);

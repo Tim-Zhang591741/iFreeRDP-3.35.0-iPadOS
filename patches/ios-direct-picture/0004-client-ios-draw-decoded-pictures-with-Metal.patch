@@ -1,7 +1,7 @@
-From 8affbd1d98337b4f1fbfb7fa051a556095b42aaf Mon Sep 17 00:00:00 2001
+From 64922571358a9d0a807982fc440baeb11c39f16f Mon Sep 17 00:00:00 2001
 From: Tim-Zhang591741 <162634712+Tim-Zhang591741@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 14:40:21 +0800
-Subject: [PATCH 4/4] [client,ios] draw decoded pictures with Metal
+Subject: [PATCH 4/5] [client,ios] draw decoded pictures with Metal
 
 Draw the pictures of VideoToolbox straight from the memory of the decoder
 to the desktop texture. The shader converts the colors the same way as
@@ -17,10 +17,10 @@ If Metal can't draw a picture, the session goes back to converting them.
  .../Controllers/RDPSessionViewController.m    |   6 +
  client/iOS/FreeRDP/ios_freerdp.m              |  32 ++-
  client/iOS/Models/RDPSession.h                |  37 ++++
- client/iOS/Models/RDPSession.m                | 146 +++++++++++++
+ client/iOS/Models/RDPSession.m                | 144 +++++++++++++
  client/iOS/Views/RDPSessionView.h             |   1 +
  client/iOS/Views/RDPSessionView.m             | 193 +++++++++++++++---
- 7 files changed, 393 insertions(+), 26 deletions(-)
+ 7 files changed, 391 insertions(+), 26 deletions(-)
 
 diff --git a/client/iOS/CMakeLists.txt b/client/iOS/CMakeLists.txt
 index 82dfadf..0622e24 100644
@@ -215,7 +215,7 @@ index f49df81..13921d5 100644
  - (void)setRemoteCursor:(RDPCursor *)cursor;
  - (void)setRemoteCursorPositionValue:(NSValue *)positionValue;
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index a878bf7..3dbb6a6 100644
+index a878bf7..e8b0693 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
 @@ -12,6 +12,8 @@
@@ -271,7 +271,7 @@ index a878bf7..3dbb6a6 100644
  	[super dealloc];
  }
  
-@@ -435,6 +453,95 @@ out_free:
+@@ -435,6 +453,94 @@ out_free:
  		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
  }
  
@@ -327,17 +327,16 @@ index a878bf7..3dbb6a6 100644
 +	if (_picture)
 +	{
 +		BOOL rc = YES;
-+		const CGRect bounds =
-+		    CGRectMake(0, 0, MIN(CVPixelBufferGetWidth(_picture), UINT16_MAX),
-+		               MIN(CVPixelBufferGetHeight(_picture), UINT16_MAX));
++		const CGRect bounds = CGRectMake(0, 0, MIN(CVPixelBufferGetWidth(_picture), UINT16_MAX),
++		                                 MIN(CVPixelBufferGetHeight(_picture), UINT16_MAX));
 +		const CGRect part = CGRectIntersection(
 +		    CGRectIntegral(CGRectOffset(rect, -_picture_origin.x, -_picture_origin.y)), bounds);
 +		if (!CGRectIsEmpty(part))
 +		{
 +			const RECTANGLE_16 area = { .left = (UINT16)CGRectGetMinX(part),
-+				                        .top = (UINT16)CGRectGetMinY(part),
-+				                        .right = (UINT16)CGRectGetMaxX(part),
-+				                        .bottom = (UINT16)CGRectGetMaxY(part) };
++			                            .top = (UINT16)CGRectGetMinY(part),
++			                            .right = (UINT16)CGRectGetMaxX(part),
++			                            .bottom = (UINT16)CGRectGetMaxY(part) };
 +			rc = region16_intersect_rect(&region, &_picture_region, &area);
 +		}
 +
@@ -367,7 +366,7 @@ index a878bf7..3dbb6a6 100644
  - (void)setRemoteCursor:(RDPCursor *)cursor
  {
  	if ([[self delegate] respondsToSelector:@selector(session:didSetRemoteCursor:)])
-@@ -468,6 +575,38 @@ out_free:
+@@ -468,6 +574,37 @@ out_free:
  #pragma mark -
  #pragma mark interface functions
  
@@ -376,8 +375,7 @@ index a878bf7..3dbb6a6 100644
 +{
 +	const CGFloat width = CGBitmapContextGetWidth([self mfi]->bitmap_context);
 +	const CGFloat height = CGBitmapContextGetHeight([self mfi]->bitmap_context);
-+	RDPSessionPicture picture = [self copyPictureInRect:CGRectMake(0, 0, width, height)
-+	                                            undrawn:NO];
++	RDPSessionPicture picture = [self copyPictureInRect:CGRectMake(0, 0, width, height) undrawn:NO];
 +	CGImageRef image = nullptr;
 +	if (picture.buffer &&
 +	    (VTCreateCGImageFromCVPixelBuffer(picture.buffer, nullptr, &image) == noErr))
@@ -406,7 +404,7 @@ index a878bf7..3dbb6a6 100644
  - (UIImage *)getScreenshotWithSize:(CGSize)size
  {
  	NSAssert([self mfi]->bitmap_context != nil,
-@@ -478,6 +617,7 @@ out_free:
+@@ -478,6 +615,7 @@ out_free:
  	CGContextScaleCTM(UIGraphicsGetCurrentContext(), 1.0, -1.0);
  	CGContextDrawImage(UIGraphicsGetCurrentContext(), CGRectMake(0, 0, size.width, size.height),
  	                   cgImage);
@@ -414,7 +412,7 @@ index a878bf7..3dbb6a6 100644
  	UIImage *viewImage = UIGraphicsGetImageFromCurrentImageContext();
  	UIGraphicsEndImageContext();
  	CGImageRelease(cgImage);
-@@ -607,6 +747,12 @@ out_free:
+@@ -607,6 +745,12 @@ out_free:
  		[[self delegate] sessionBitmapContextDidChange:self];
  }
  
@@ -440,7 +438,7 @@ index 722bccc..e7ff921 100644
  - (void)setRemoteCursorPosition:(CGPoint)position;
  - (void)showRemoteCursor;
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 87ed114..30a6a03 100644
+index 87ed114..47b6d61 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
 @@ -15,6 +15,7 @@
@@ -628,7 +626,7 @@ index 87ed114..30a6a03 100644
 +	if (encoder)
 +	{
 +		const float target[4] = { (float)picture->origin.x, (float)picture->origin.y,
-+			                      (float)[_desktopTexture width], (float)[_desktopTexture height] };
++		                          (float)[_desktopTexture width], (float)[_desktopTexture height] };
 +		[encoder setRenderPipelineState:_picturePipelineState];
 +		[encoder setVertexBuffer:rects offset:0 atIndex:0];
 +		[encoder setVertexBytes:target length:sizeof(target) atIndex:1];
@@ -647,12 +645,12 @@ index 87ed114..30a6a03 100644
 +	CVMetalTextureRef chroma = planes[1];
 +	CVPixelBufferRef buffer = CVPixelBufferRetain(picture->buffer);
 +	[commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
-+	    (void)completed;
-+	    if (luma)
-+		    CFRelease(luma);
-+	    if (chroma)
-+		    CFRelease(chroma);
-+	    CVPixelBufferRelease(buffer);
++		(void)completed;
++		if (luma)
++			CFRelease(luma);
++		if (chroma)
++			CFRelease(chroma);
++		CVPixelBufferRelease(buffer);
 +	}];
 +	CVMetalTextureCacheFlush(_pictureTextureCache, 0);
 +	return encoder != nil;

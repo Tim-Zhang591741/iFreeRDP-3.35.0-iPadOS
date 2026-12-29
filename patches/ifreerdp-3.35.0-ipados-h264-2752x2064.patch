@@ -856,7 +856,7 @@ index 773ef5f..2730331 100644
  add_channel_client_library(${MODULE_PREFIX} ${MODULE_NAME} ${CHANNEL_NAME} TRUE "DVCPluginEntry")
  
 diff --git a/channels/rdpgfx/client/rdpgfx_main.c b/channels/rdpgfx/client/rdpgfx_main.c
-index ed1cc51..0c0f391 100644
+index ed1cc51..1bb60f3 100644
 --- a/channels/rdpgfx/client/rdpgfx_main.c
 +++ b/channels/rdpgfx/client/rdpgfx_main.c
 @@ -567,13 +567,12 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
@@ -879,11 +879,12 @@ index ed1cc51..0c0f391 100644
  
  	if (!rdpgfx_is_capability_filtered(gfx, RDPGFX_CAPVERSION_10))
  	{
-@@ -737,9 +736,10 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
+@@ -737,9 +736,11 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
  				return FALSE;
  			capsSet->version = RDPGFX_CAPVERSION_FRDP_1;
  			capsSet->length = 0x4;
 +			capsSet->flags = caps10Flags;
++			capsSet->flags |= 0x400; /* test only: the server wants HEVC offered along with AV1 */
  
  			if (freerdp_codec_supported(context, FREERDP_CODEC_AV1_I444, FALSE))
 -				capsSet->flags = caps10Flags | RDPGFX_CAPS_FLAG_AV1_I444_SUPPORTED;
@@ -7947,7 +7948,7 @@ index dd9cff2..a5931b3 100644
  
  	// dummy text field used to display the keyboard
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index e16ddee..e1f0d7d 100644
+index e16ddee..90312ca 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
 @@ -10,16 +10,13 @@
@@ -8043,6 +8044,15 @@ index e16ddee..e1f0d7d 100644
  - (void)session:(RDPSession *)session didSetRemoteCursor:(RDPCursor *)cursor
  {
  	(void)session;
+@@ -798,7 +789,7 @@
+ 	}
+ 
+ 	size.width = (UINT32)MAX(200.0f, size.width) & ~1u;
+-	size.height = (UINT32)MAX(200.0f, size.height) & ~1u;
++	size.height = (UINT32)MAX(200.0f, size.height) & ~63u; // test only, see -[RDPSession connect]
+ 
+ 	return size;
+ }
 @@ -890,6 +881,12 @@
  	[[RDPKeyboard getSharedRDPKeyboard] sendTabKeyStroke];
  }
@@ -8468,7 +8478,7 @@ index f49df81..480cde9 100644
  - (void)setRemoteCursor:(RDPCursor *)cursor;
  - (void)setRemoteCursorPositionValue:(NSValue *)positionValue;
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index 44048ef..07343cf 100644
+index 44048ef..74e1183 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
 @@ -12,6 +12,8 @@
@@ -8518,12 +8528,12 @@ index 44048ef..07343cf 100644
  
  	if ([_params boolForKey:@"perf_gfx" with3GEnabled:connected_via_3g])
 -		if (!addArgument(&argc, &argv, "/gfx"))
-+		if (!addArgument(&argc, &argv, "/gfx:AV1:i420"))
++		if (!addArgument(&argc, &argv, "/gfx:AV1:i420,AVC444:on,AVC420:on"))
  			goto out_free;
  
  	if ([_params boolForKey:@"perf_h264" with3GEnabled:connected_via_3g])
 -		if (!addArgument(&argc, &argv, "/gfx:AVC444"))
-+		if (!addArgument(&argc, &argv, "/gfx:AVC420,AV1:off"))
++		if (!addArgument(&argc, &argv, "/gfx:AVC444:on,AVC420:on,AV1:off"))
  			goto out_free;
  
  	if (![_params boolForKey:@"perf_remotefx" with3GEnabled:connected_via_3g] &&
@@ -8554,7 +8564,20 @@ index 44048ef..07343cf 100644
  	[super dealloc];
  }
  
-@@ -426,6 +453,99 @@ out_free:
+@@ -332,6 +359,12 @@ out_free:
+ 		(void)freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, w);
+ 	}
+ 
++	// Test only: gnome-remote-desktop encodes multiples of 64 lines. For other heights it sends H.264
++	// to a hidden surface and copies it, which is never drawn directly
++	(void)freerdp_settings_set_uint32(
++	    settings, FreeRDP_DesktopHeight,
++	    freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) & ~63u);
++
+ 	[self performSelectorInBackground:@selector(runSession) withObject:nil];
+ }
+ 
+@@ -426,6 +459,98 @@ out_free:
  		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
  }
  
@@ -8614,17 +8637,16 @@ index 44048ef..07343cf 100644
 +	if (_picture)
 +	{
 +		BOOL rc = YES;
-+		const CGRect bounds =
-+		    CGRectMake(0, 0, MIN(CVPixelBufferGetWidth(_picture), UINT16_MAX),
-+		               MIN(CVPixelBufferGetHeight(_picture), UINT16_MAX));
++		const CGRect bounds = CGRectMake(0, 0, MIN(CVPixelBufferGetWidth(_picture), UINT16_MAX),
++		                                 MIN(CVPixelBufferGetHeight(_picture), UINT16_MAX));
 +		const CGRect part = CGRectIntersection(
 +		    CGRectIntegral(CGRectOffset(rect, -_picture_origin.x, -_picture_origin.y)), bounds);
 +		if (!CGRectIsEmpty(part))
 +		{
 +			const RECTANGLE_16 area = { .left = (UINT16)CGRectGetMinX(part),
-+				                        .top = (UINT16)CGRectGetMinY(part),
-+				                        .right = (UINT16)CGRectGetMaxX(part),
-+				                        .bottom = (UINT16)CGRectGetMaxY(part) };
++			                            .top = (UINT16)CGRectGetMinY(part),
++			                            .right = (UINT16)CGRectGetMaxX(part),
++			                            .bottom = (UINT16)CGRectGetMaxY(part) };
 +			rc = region16_intersect_rect(&region, &_picture_region, &area);
 +		}
 +
@@ -8654,7 +8676,7 @@ index 44048ef..07343cf 100644
  - (void)setRemoteCursor:(RDPCursor *)cursor
  {
  	if ([[self delegate] respondsToSelector:@selector(session:didSetRemoteCursor:)])
-@@ -459,6 +579,38 @@ out_free:
+@@ -459,6 +584,37 @@ out_free:
  #pragma mark -
  #pragma mark interface functions
  
@@ -8663,8 +8685,7 @@ index 44048ef..07343cf 100644
 +{
 +	const CGFloat width = CGBitmapContextGetWidth([self mfi]->bitmap_context);
 +	const CGFloat height = CGBitmapContextGetHeight([self mfi]->bitmap_context);
-+	RDPSessionPicture picture = [self copyPictureInRect:CGRectMake(0, 0, width, height)
-+	                                            undrawn:NO];
++	RDPSessionPicture picture = [self copyPictureInRect:CGRectMake(0, 0, width, height) undrawn:NO];
 +	CGImageRef image = nullptr;
 +	if (picture.buffer &&
 +	    (VTCreateCGImageFromCVPixelBuffer(picture.buffer, nullptr, &image) == noErr))
@@ -8693,7 +8714,7 @@ index 44048ef..07343cf 100644
  - (UIImage *)getScreenshotWithSize:(CGSize)size
  {
  	NSAssert([self mfi]->bitmap_context != nil,
-@@ -469,6 +621,7 @@ out_free:
+@@ -469,6 +625,7 @@ out_free:
  	CGContextScaleCTM(UIGraphicsGetCurrentContext(), 1.0, -1.0);
  	CGContextDrawImage(UIGraphicsGetCurrentContext(), CGRectMake(0, 0, size.width, size.height),
  	                   cgImage);
@@ -8701,7 +8722,7 @@ index 44048ef..07343cf 100644
  	UIImage *viewImage = UIGraphicsGetImageFromCurrentImageContext();
  	UIGraphicsEndImageContext();
  	CGImageRelease(cgImage);
-@@ -598,6 +751,12 @@ out_free:
+@@ -598,6 +755,12 @@ out_free:
  		[[self delegate] sessionBitmapContextDidChange:self];
  }
  
@@ -9422,7 +9443,7 @@ index 722bccc..e7ff921 100644
  - (void)setRemoteCursorPosition:(CGPoint)position;
  - (void)showRemoteCursor;
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 71f36d9..59c1b76 100644
+index 71f36d9..b5cdf6c 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
 @@ -15,6 +15,10 @@
@@ -9541,7 +9562,7 @@ index 71f36d9..59c1b76 100644
 +	                    @" %s  now: %@  direct %u: %.2f ms  converted %u: %.2f ms ",
 +	                    codec == RDPGFX_CODECID_AV1      ? "AV1"
 +	                    : codec == RDPGFX_CODECID_AVC420 ? "H.264"
-+	                                                     : "other",
++	                                                     : "NEITHER H.264 NOR AV1",
 +	                    [_session viewDrawsPictures] ? @"direct" : @"converted",
 +	                    [_session testDirect], _testFrames[0] ? _testCPU[0] / _testFrames[0] : 0.0,
 +	                    [_session testConverted],
@@ -9710,7 +9731,7 @@ index 71f36d9..59c1b76 100644
 +	if (encoder)
 +	{
 +		const float target[4] = { (float)picture->origin.x, (float)picture->origin.y,
-+			                      (float)[_desktopTexture width], (float)[_desktopTexture height] };
++		                          (float)[_desktopTexture width], (float)[_desktopTexture height] };
 +		[encoder setRenderPipelineState:_picturePipelineState];
 +		[encoder setVertexBuffer:rects offset:0 atIndex:0];
 +		[encoder setVertexBytes:target length:sizeof(target) atIndex:1];
@@ -9729,12 +9750,12 @@ index 71f36d9..59c1b76 100644
 +	CVMetalTextureRef chroma = planes[1];
 +	CVPixelBufferRef buffer = CVPixelBufferRetain(picture->buffer);
 +	[commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
-+	    (void)completed;
-+	    if (luma)
-+		    CFRelease(luma);
-+	    if (chroma)
-+		    CFRelease(chroma);
-+	    CVPixelBufferRelease(buffer);
++		(void)completed;
++		if (luma)
++			CFRelease(luma);
++		if (chroma)
++			CFRelease(chroma);
++		CVPixelBufferRelease(buffer);
 +	}];
 +	CVMetalTextureCacheFlush(_pictureTextureCache, 0);
 +	return encoder != nil;
@@ -10801,7 +10822,7 @@ index a0120d3..b3d22db 100644
 +}
  #endif
 diff --git a/libfreerdp/codec/av1_videotoolbox.c b/libfreerdp/codec/av1_videotoolbox.c
-index 2604e32..43db13c 100644
+index 2604e32..6f3390c 100644
 --- a/libfreerdp/codec/av1_videotoolbox.c
 +++ b/libfreerdp/codec/av1_videotoolbox.c
 @@ -60,16 +60,16 @@ struct S_AV1_VT
@@ -10870,18 +10891,18 @@ index 2604e32..43db13c 100644
 -	    pfNumber ? av1_vt_dictionary(kCVPixelBufferPixelFormatTypeKey, pfNumber) : nullptr;
 +	CFDictionaryRef surface =
 +	    CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
-+	                       &kCFTypeDictionaryValueCallBacks);
++		                   &kCFTypeDictionaryValueCallBacks);
 +	CFDictionaryRef attributes = nullptr;
 +	if (pfNumber && surface)
 +	{
 +		/* the last two let Metal read the pictures */
 +		const void* keys[] = { kCVPixelBufferPixelFormatTypeKey,
-+			                   kCVPixelBufferIOSurfacePropertiesKey,
-+			                   kCVPixelBufferMetalCompatibilityKey };
++		                       kCVPixelBufferIOSurfacePropertiesKey,
++		                       kCVPixelBufferMetalCompatibilityKey };
 +		const void* values[] = { pfNumber, surface, kCFBooleanTrue };
-+		attributes = CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
-+		                                &kCFTypeDictionaryKeyCallBacks,
-+		                                &kCFTypeDictionaryValueCallBacks);
++		attributes =
++		    CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
++			                   &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 +	}
  	CFDictionaryRef specification = av1_vt_dictionary(
  	    kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder, kCFBooleanTrue);
@@ -11522,7 +11543,7 @@ index 76b9d4a..2b11dd4 100644
  
  #endif
 diff --git a/libfreerdp/codec/h264.c b/libfreerdp/codec/h264.c
-index 4aceecb..d179909 100644
+index 4aceecb..76e233a 100644
 --- a/libfreerdp/codec/h264.c
 +++ b/libfreerdp/codec/h264.c
 @@ -131,6 +131,7 @@ void h264_set_decoded_i420(H264_CONTEXT* h264, BYTE* const plane[3], const UINT3
@@ -11634,8 +11655,8 @@ index 4aceecb..d179909 100644
 -	if (!yuv420_context_decode(h264->yuv, pYUVData, h264->iStride, h264->YUVHeight, DstFormat,
 -	                           pDstData, nDstStep, regionRects, numRegionRects))
 +	/* the caller converts what it needs, see h264_context_get_picture */
-+	if (!h264->picture && !h264_convert_picture(h264, DstFormat, pDstData, nDstStep, regionRects,
-+	                                            numRegionRects))
++	if (!h264->picture &&
++	    !h264_convert_picture(h264, DstFormat, pDstData, nDstStep, regionRects, numRegionRects))
  		return -1002;
  
  	h264->lastDecode.status = FREERDP_DECODE_PICTURE;
@@ -12056,7 +12077,7 @@ index 0c06f2a..3ee56d2 100644
  			case H264_RATECONTROL_CQP:
  				if (sys->EncParamExt.sSpatialLayers[0].iDLayerQp != (int)h264->QP)
 diff --git a/libfreerdp/codec/h264_videotoolbox.m b/libfreerdp/codec/h264_videotoolbox.m
-index 2907022..a175745 100644
+index 2907022..518217c 100644
 --- a/libfreerdp/codec/h264_videotoolbox.m
 +++ b/libfreerdp/codec/h264_videotoolbox.m
 @@ -318,8 +318,11 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
@@ -12080,7 +12101,7 @@ index 2907022..a175745 100644
 -	if (!pixel)
 +	CFDictionaryRef surface =
 +	    CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
-+	                       &kCFTypeDictionaryValueCallBacks);
++		                   &kCFTypeDictionaryValueCallBacks);
 +	if (!pixel || !surface)
  	{
 +		if (pixel)
@@ -12094,12 +12115,13 @@ index 2907022..a175745 100644
 -	const void *values[] = { pixel };
 +	/* the last two let Metal read the pictures */
 +	const void *keys[] = { kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferIOSurfacePropertiesKey,
-+		                   kCVPixelBufferMetalCompatibilityKey };
++	                       kCVPixelBufferMetalCompatibilityKey };
 +	const void *values[] = { pixel, surface, kCFBooleanTrue };
  	CFDictionaryRef attributes =
 -	    CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
+-	                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 +	    CFDictionaryCreate(kCFAllocatorDefault, keys, values, h264->hwPicture ? 3 : 1,
- 	                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++		                   &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
  	CFRelease(pixel);
 +	CFRelease(surface);
  	if (!attributes)

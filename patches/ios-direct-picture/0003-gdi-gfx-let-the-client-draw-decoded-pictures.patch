@@ -1,7 +1,7 @@
-From 7c51661ad1eab78015951535db96e04a3867c46c Mon Sep 17 00:00:00 2001
+From 38e356f33526a078294deacb0f93d073eb2ec630 Mon Sep 17 00:00:00 2001
 From: Tim-Zhang591741 <162634712+Tim-Zhang591741@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 14:40:21 +0800
-Subject: [PATCH 3/4] [gdi,gfx] let the client draw decoded pictures
+Subject: [PATCH 3/5] [gdi,gfx] let the client draw decoded pictures
 
 Add the optional callback VideoPicture. It offers decoded AVC420 and AV1
 pictures to the client, which saves the conversion to RGB and the copy to

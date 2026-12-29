@@ -1,12 +1,13 @@
 diff --git a/channels/rdpgfx/client/rdpgfx_main.c b/channels/rdpgfx/client/rdpgfx_main.c
-index 781b364..0c0f391 100644
+index 781b364..1bb60f3 100644
 --- a/channels/rdpgfx/client/rdpgfx_main.c
 +++ b/channels/rdpgfx/client/rdpgfx_main.c
-@@ -736,9 +736,10 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
+@@ -736,9 +736,11 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
  				return FALSE;
  			capsSet->version = RDPGFX_CAPVERSION_FRDP_1;
  			capsSet->length = 0x4;
 +			capsSet->flags = caps10Flags;
++			capsSet->flags |= 0x400; /* test only: the server wants HEVC offered along with AV1 */
  
  			if (freerdp_codec_supported(context, FREERDP_CODEC_AV1_I444, FALSE))
 -				capsSet->flags = caps10Flags | RDPGFX_CAPS_FLAG_AV1_I444_SUPPORTED;
@@ -28,7 +29,7 @@ index 0622e24..cd691ee 100644
               MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/iFreeRDP.plist.in
               MACOSX_BUNDLE_INFO_STRING "iFreeRDP"
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index 4cb3426..e1f0d7d 100644
+index 4cb3426..90312ca 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
 @@ -578,7 +578,7 @@
@@ -40,6 +41,15 @@ index 4cb3426..e1f0d7d 100644
  	[_session_scrollview setContentSize:view_rect.size];
  	_has_cursor_view_position = NO;
  	_has_user_moved_cursor = NO;
+@@ -789,7 +789,7 @@
+ 	}
+ 
+ 	size.width = (UINT32)MAX(200.0f, size.width) & ~1u;
+-	size.height = (UINT32)MAX(200.0f, size.height) & ~1u;
++	size.height = (UINT32)MAX(200.0f, size.height) & ~63u; // test only, see -[RDPSession connect]
+ 
+ 	return size;
+ }
 @@ -1406,13 +1406,12 @@
  	    sessionFrame.size.width <= 0.0f || sessionFrame.size.height <= 0.0f)
  		return;
@@ -110,7 +120,7 @@ index 13921d5..480cde9 100644
  // initialize a new session with the given bookmark
  - (id)initWithBookmark:(ComputerBookmark *)bookmark;
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index 3dbb6a6..07343cf 100644
+index 9373e91..74e1183 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
 @@ -182,11 +182,11 @@ static void freeArguments(int argc, char **argv)
@@ -118,16 +128,29 @@ index 3dbb6a6..07343cf 100644
  
  	if ([_params boolForKey:@"perf_gfx" with3GEnabled:connected_via_3g])
 -		if (!addArgument(&argc, &argv, "/gfx"))
-+		if (!addArgument(&argc, &argv, "/gfx:AV1:i420"))
++		if (!addArgument(&argc, &argv, "/gfx:AV1:i420,AVC444:on,AVC420:on"))
  			goto out_free;
  
  	if ([_params boolForKey:@"perf_h264" with3GEnabled:connected_via_3g])
--		if (!addArgument(&argc, &argv, "/gfx:AVC444"))
-+		if (!addArgument(&argc, &argv, "/gfx:AVC420,AV1:off"))
+-		if (!addArgument(&argc, &argv, "/gfx:AVC444,AVC420"))
++		if (!addArgument(&argc, &argv, "/gfx:AVC444:on,AVC420:on,AV1:off"))
  			goto out_free;
  
  	if (![_params boolForKey:@"perf_remotefx" with3GEnabled:connected_via_3g] &&
-@@ -462,7 +462,11 @@ out_free:
+@@ -359,6 +359,12 @@ out_free:
+ 		(void)freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, w);
+ 	}
+ 
++	// Test only: gnome-remote-desktop encodes multiples of 64 lines. For other heights it sends H.264
++	// to a hidden surface and copies it, which is never drawn directly
++	(void)freerdp_settings_set_uint32(
++	    settings, FreeRDP_DesktopHeight,
++	    freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) & ~63u);
++
+ 	[self performSelectorInBackground:@selector(runSession) withObject:nil];
+ }
+ 
+@@ -462,7 +468,11 @@ out_free:
  	if (![self viewDrawsPictures] || !CVPixelBufferGetIOSurface(picture) ||
  	    ((format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) &&
  	     (format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)))
@@ -140,7 +163,7 @@ index 3dbb6a6..07343cf 100644
  	BOOL shown = YES;
  	[_picture_lock lock];
 diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
-index 30a6a03..59c1b76 100644
+index 47b6d61..b5cdf6c 100644
 --- a/client/iOS/Views/RDPSessionView.m
 +++ b/client/iOS/Views/RDPSessionView.m
 @@ -15,6 +15,9 @@
@@ -224,7 +247,7 @@ index 30a6a03..59c1b76 100644
 +	                    @" %s  now: %@  direct %u: %.2f ms  converted %u: %.2f ms ",
 +	                    codec == RDPGFX_CODECID_AV1      ? "AV1"
 +	                    : codec == RDPGFX_CODECID_AVC420 ? "H.264"
-+	                                                     : "other",
++	                                                     : "NEITHER H.264 NOR AV1",
 +	                    [_session viewDrawsPictures] ? @"direct" : @"converted",
 +	                    [_session testDirect], _testFrames[0] ? _testCPU[0] / _testFrames[0] : 0.0,
 +	                    [_session testConverted],
