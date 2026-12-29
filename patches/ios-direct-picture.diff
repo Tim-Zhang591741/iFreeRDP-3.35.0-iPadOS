@@ -1,0 +1,2027 @@
+diff --git a/client/iOS/CMakeLists.txt b/client/iOS/CMakeLists.txt
+index 82dfadf..0622e24 100644
+--- a/client/iOS/CMakeLists.txt
++++ b/client/iOS/CMakeLists.txt
+@@ -251,6 +251,7 @@ source_group(
+ # import libraries
+ find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
+ find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
++find_library(COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
+ find_library(SECURITY_FRAMEWORK Security REQUIRED)
+ find_library(UIKIT_FRAMEWORK UIKit REQUIRED)
+ find_library(SYSTEMCONFIGURATION_FRAMEWORK SystemConfiguration REQUIRED)
+@@ -259,10 +260,12 @@ find_library(QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
+ find_library(WEBKIT_FRAMEWORK WebKit REQUIRED)
+ find_library(GAMECONTROLLER_FRAMEWORK GameController REQUIRED)
+ find_library(AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
++find_library(VIDEOTOOLBOX_FRAMEWORK VideoToolbox REQUIRED)
+ 
+ set(EXTRA_LIBS
+     ${FOUNDATION_FRAMEWORK}
+     ${COREGRAPHICS_FRAMEWORK}
++    ${COREVIDEO_FRAMEWORK}
+     ${METAL_FRAMEWORK}
+     ${QUARTZCORE_FRAMEWORK}
+     ${SECURITY_FRAMEWORK}
+@@ -271,6 +274,7 @@ set(EXTRA_LIBS
+     ${WEBKIT_FRAMEWORK}
+     ${GAMECONTROLLER_FRAMEWORK}
+     ${AVFOUNDATION_FRAMEWORK}
++    ${VIDEOTOOLBOX_FRAMEWORK}
+ )
+ 
+ set(IOS_CLIENT_ICON_FILES "")
+diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
+index ed9e8a7..4cb3426 100644
+--- a/client/iOS/Controllers/RDPSessionViewController.m
++++ b/client/iOS/Controllers/RDPSessionViewController.m
+@@ -604,6 +604,12 @@
+ 	[_session_view setNeedsDisplayInRemoteRect:rect];
+ }
+ 
++- (void)sessionNeedsPictureRedraw:(RDPSession *)session
++{
++	(void)session;
++	[_session_view setNeedsDisplayForPicture];
++}
++
+ - (void)session:(RDPSession *)session didSetRemoteCursor:(RDPCursor *)cursor
+ {
+ 	(void)session;
+diff --git a/client/iOS/FreeRDP/ios_freerdp.m b/client/iOS/FreeRDP/ios_freerdp.m
+index d43b8b8..8da96f8 100644
+--- a/client/iOS/FreeRDP/ios_freerdp.m
++++ b/client/iOS/FreeRDP/ios_freerdp.m
+@@ -42,6 +42,29 @@ typedef struct
+ 
+ #pragma mark Connection helpers
+ 
++/* Hand decoded pictures to the view, see pcRdpgfxVideoPicture */
++static BOOL ios_video_picture(RdpgfxClientContext *gfx, void *picture, UINT32 originX,
++                              UINT32 originY, const RECTANGLE_16 *rects, UINT32 numRects)
++{
++	WINPR_ASSERT(gfx);
++
++	rdpGdi *gdi = (rdpGdi *)gfx->custom;
++	WINPR_ASSERT(gdi);
++
++	mfInfo *mfi = MFI_FROM_INSTANCE(gdi->context->instance);
++	WINPR_ASSERT(mfi);
++
++	if (!picture)
++	{
++		[mfi->session clearPicture];
++		return TRUE;
++	}
++	return [mfi->session showPicture:(CVPixelBufferRef)picture
++	                          origin:CGPointMake(originX, originY)
++	                           rects:rects
++	                           count:numRects];
++}
++
+ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConnectedEventArgs *e)
+ {
+ 	WLog_INFO(TAG, "ios_OnChannelConnectedEventHandler, channel %s", e->name);
+@@ -61,7 +84,10 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
+ 	{
+ 		if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
+ 		{
+-			if (!gdi_graphics_pipeline_init(afc->_p.gdi, (RdpgfxClientContext *)e->pInterface))
++			RdpgfxClientContext *gfx = (RdpgfxClientContext *)e->pInterface;
++			if (gdi_graphics_pipeline_init(afc->_p.gdi, gfx))
++				gfx->VideoPicture = ios_video_picture;
++			else
+ 				WLog_ERR(TAG, "gdi_graphics_pipeline_init failed");
+ 		}
+ 		else
+@@ -100,7 +126,9 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
+ 	{
+ 		if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
+ 		{
+-			gdi_graphics_pipeline_uninit(afc->_p.gdi, (RdpgfxClientContext *)e->pInterface);
++			RdpgfxClientContext *gfx = (RdpgfxClientContext *)e->pInterface;
++			gfx->VideoPicture = nullptr;
++			gdi_graphics_pipeline_uninit(afc->_p.gdi, gfx);
+ 		}
+ 		else
+ 		{
+diff --git a/client/iOS/Models/RDPSession.h b/client/iOS/Models/RDPSession.h
+index f49df81..13921d5 100644
+--- a/client/iOS/Models/RDPSession.h
++++ b/client/iOS/Models/RDPSession.h
+@@ -10,8 +10,10 @@
+ 
+ #import <Foundation/Foundation.h>
+ #import <UIKit/UIKit.h>
++#import <CoreVideo/CoreVideo.h>
+ 
+ #include <freerdp/freerdp.h>
++#include <freerdp/codec/region.h>
+ 
+ // forward declaration
+ @class RDPSession;
+@@ -23,6 +25,17 @@
+ extern NSString *TSXSessionDidDisconnectNotification;
+ extern NSString *TSXSessionDidFailToConnectNotification;
+ 
++// parts of a decoded picture that the bitmap context does not have
++typedef struct
++{
++	CVPixelBufferRef buffer; // nullptr if there is nothing to draw
++	CGPoint origin;          // of the picture on the desktop
++	RECTANGLE_16 *rects;     // relative to the picture
++	UINT32 count;
++} RDPSessionPicture;
++
++void RDPSessionPictureRelease(RDPSessionPicture *picture);
++
+ // protocol for session notifications
+ @protocol RDPSessionDelegate <NSObject>
+ @optional
+@@ -37,6 +50,7 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ - (void)sessionBitmapContextWillChange:(RDPSession *)session;
+ - (void)sessionBitmapContextDidChange:(RDPSession *)session;
+ - (void)session:(RDPSession *)session needsRedrawInRect:(CGRect)rect;
++- (void)sessionNeedsPictureRedraw:(RDPSession *)session;
+ - (void)session:(RDPSession *)session didSetRemoteCursor:(RDPCursor *)cursor;
+ - (void)session:(RDPSession *)session didMoveRemoteCursor:(CGPoint)position;
+ - (void)sessionDidHideRemoteCursor:(RDPSession *)session;
+@@ -72,6 +86,13 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ 
+ 	// flag that specifies whether the RDP toolbar is visible
+ 	BOOL _toolbar_visible;
++
++	// the last decoded picture, set on the connection thread and drawn on the main thread
++	NSLock *_picture_lock;
++	CVPixelBufferRef _picture;
++	CGPoint _picture_origin;
++	REGION16 _picture_region; // where the picture replaces the bitmap context
++	REGION16 _undrawn_region; // the part of it that the view has not drawn yet
+ }
+ 
+ @property(readonly) ConnectionParams *params;
+@@ -81,6 +102,9 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ @property(readonly) CGContextRef bitmapContext;
+ @property(readonly) NSCondition *uiRequestCompleted;
+ 
++// whether the view can draw decoded pictures, otherwise they go to the bitmap context
++@property(assign) BOOL viewDrawsPictures;
++
+ // initialize a new session with the given bookmark
+ - (id)initWithBookmark:(ComputerBookmark *)bookmark;
+ 
+@@ -113,6 +137,19 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ // session needs a refresh of its view
+ - (void)setNeedsDisplayInRectAsValue:(NSValue *)rect_value;
+ 
++// draw a decoded picture instead of the bitmap context, returns NO if that is not possible
++- (BOOL)showPicture:(CVPixelBufferRef)picture
++             origin:(CGPoint)origin
++              rects:(const RECTANGLE_16 *)rects
++              count:(UINT32)count;
++
++// the bitmap context has all the content again
++- (void)clearPicture;
++
++// get what the picture replaces in a part of the desktop, and with undrawn also all that was not
++// returned that way before; the caller releases the result
++- (RDPSessionPicture)copyPictureInRect:(CGRect)rect undrawn:(BOOL)undrawn;
++
+ // handle cursor updated event
+ - (void)setRemoteCursor:(RDPCursor *)cursor;
+ - (void)setRemoteCursorPositionValue:(NSValue *)positionValue;
+diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
+index a878bf7..3dbb6a6 100644
+--- a/client/iOS/Models/RDPSession.m
++++ b/client/iOS/Models/RDPSession.m
+@@ -12,6 +12,8 @@
+ #import "ios_freerdp_ui.h"
+ #import "ios_freerdp_events.h"
+ 
++#import <VideoToolbox/VideoToolbox.h>
++
+ #import "RDPSession.h"
+ #import "RDPCursor.h"
+ #import "TSXTypes.h"
+@@ -21,6 +23,13 @@
+ NSString *TSXSessionDidDisconnectNotification = @"TSXSessionDidDisconnect";
+ NSString *TSXSessionDidFailToConnectNotification = @"TSXSessionDidFailToConnect";
+ 
++void RDPSessionPictureRelease(RDPSessionPicture *picture)
++{
++	CVPixelBufferRelease(picture->buffer);
++	free(picture->rects);
++	*picture = (RDPSessionPicture)WINPR_C_ARRAY_INIT;
++}
++
+ @interface RDPSession (Private)
+ - (void)runSession;
+ - (void)runSessionFinished:(NSNumber *)result;
+@@ -36,6 +45,7 @@ NSString *TSXSessionDidFailToConnectNotification = @"TSXSessionDidFailToConnect"
+ - (void)sessionDidActivateDisplayControl;
+ - (void)sessionBitmapContextWillChange;
+ - (void)sessionBitmapContextDidChange;
++- (void)sessionNeedsPictureRedraw;
+ @end
+ 
+ @implementation RDPSession
+@@ -89,6 +99,10 @@ static void freeArguments(int argc, char **argv)
+ 	if (!(self = [super init]))
+ 		return nil;
+ 
++	_picture_lock = [[NSLock alloc] init];
++	region16_init(&_picture_region);
++	region16_init(&_undrawn_region);
++
+ 	if (!bookmark)
+ 		[NSException raise:NSInvalidArgumentException
+ 		            format:@"%s: params may not be nil.", __func__];
+@@ -299,6 +313,10 @@ out_free:
+ 	[_params release];
+ 	[_ui_request_completed release];
+ 	ios_freerdp_free(_freerdp);
++	CVPixelBufferRelease(_picture);
++	region16_uninit(&_picture_region);
++	region16_uninit(&_undrawn_region);
++	[_picture_lock release];
+ 	[super dealloc];
+ }
+ 
+@@ -435,6 +453,95 @@ out_free:
+ 		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
+ }
+ 
++- (BOOL)showPicture:(CVPixelBufferRef)picture
++             origin:(CGPoint)origin
++              rects:(const RECTANGLE_16 *)rects
++              count:(UINT32)count
++{
++	const OSType format = CVPixelBufferGetPixelFormatType(picture);
++	if (![self viewDrawsPictures] || !CVPixelBufferGetIOSurface(picture) ||
++	    ((format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) &&
++	     (format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)))
++		return NO;
++
++	BOOL shown = YES;
++	[_picture_lock lock];
++	for (UINT32 i = 0; shown && (i < count); i++)
++		shown = region16_union_rect(&_picture_region, &_picture_region, &rects[i]) &&
++		        region16_union_rect(&_undrawn_region, &_undrawn_region, &rects[i]);
++	if (shown)
++	{
++		CVPixelBufferRetain(picture);
++		CVPixelBufferRelease(_picture);
++		_picture = picture;
++		_picture_origin = origin;
++	}
++	[_picture_lock unlock];
++
++	if (shown)
++		[self performSelectorOnMainThread:@selector(sessionNeedsPictureRedraw)
++		                       withObject:nil
++		                    waitUntilDone:NO];
++	return shown;
++}
++
++- (void)clearPicture
++{
++	[_picture_lock lock];
++	CVPixelBufferRelease(_picture);
++	_picture = nullptr;
++	region16_clear(&_picture_region);
++	region16_clear(&_undrawn_region);
++	[_picture_lock unlock];
++}
++
++- (RDPSessionPicture)copyPictureInRect:(CGRect)rect undrawn:(BOOL)undrawn
++{
++	RDPSessionPicture result = WINPR_C_ARRAY_INIT;
++	REGION16 region;
++	region16_init(&region);
++
++	[_picture_lock lock];
++	if (_picture)
++	{
++		BOOL rc = YES;
++		const CGRect bounds =
++		    CGRectMake(0, 0, MIN(CVPixelBufferGetWidth(_picture), UINT16_MAX),
++		               MIN(CVPixelBufferGetHeight(_picture), UINT16_MAX));
++		const CGRect part = CGRectIntersection(
++		    CGRectIntegral(CGRectOffset(rect, -_picture_origin.x, -_picture_origin.y)), bounds);
++		if (!CGRectIsEmpty(part))
++		{
++			const RECTANGLE_16 area = { .left = (UINT16)CGRectGetMinX(part),
++				                        .top = (UINT16)CGRectGetMinY(part),
++				                        .right = (UINT16)CGRectGetMaxX(part),
++				                        .bottom = (UINT16)CGRectGetMaxY(part) };
++			rc = region16_intersect_rect(&region, &_picture_region, &area);
++		}
++
++		UINT32 count = 0;
++		const RECTANGLE_16 *rects = region16_rects(&_undrawn_region, &count);
++		for (UINT32 i = 0; rc && undrawn && (i < count); i++)
++			rc = region16_union_rect(&region, &region, &rects[i]);
++
++		rects = region16_rects(&region, &count);
++		if (rc && (count > 0))
++			result.rects = rectangles_clone(rects, count);
++		if (result.rects)
++		{
++			result.buffer = CVPixelBufferRetain(_picture);
++			result.origin = _picture_origin;
++			result.count = count;
++			if (undrawn)
++				region16_clear(&_undrawn_region);
++		}
++	}
++	[_picture_lock unlock];
++
++	region16_uninit(&region);
++	return result;
++}
++
+ - (void)setRemoteCursor:(RDPCursor *)cursor
+ {
+ 	if ([[self delegate] respondsToSelector:@selector(session:didSetRemoteCursor:)])
+@@ -468,6 +575,38 @@ out_free:
+ #pragma mark -
+ #pragma mark interface functions
+ 
++// Draw what the bitmap context lacks, with the desktop scaled to size. The y axis points up.
++- (void)drawPictureInContext:(CGContextRef)context size:(CGSize)size
++{
++	const CGFloat width = CGBitmapContextGetWidth([self mfi]->bitmap_context);
++	const CGFloat height = CGBitmapContextGetHeight([self mfi]->bitmap_context);
++	RDPSessionPicture picture = [self copyPictureInRect:CGRectMake(0, 0, width, height)
++	                                            undrawn:NO];
++	CGImageRef image = nullptr;
++	if (picture.buffer &&
++	    (VTCreateCGImageFromCVPixelBuffer(picture.buffer, nullptr, &image) == noErr))
++	{
++		CGContextSaveGState(context);
++		CGContextTranslateCTM(context, 0, size.height);
++		CGContextScaleCTM(context, size.width / width, -size.height / height);
++		CGContextTranslateCTM(context, picture.origin.x, picture.origin.y);
++		for (UINT32 i = 0; i < picture.count; i++)
++		{
++			const RECTANGLE_16 *rect = &picture.rects[i];
++			CGContextAddRect(context, CGRectMake(rect->left, rect->top, rect->right - rect->left,
++			                                     rect->bottom - rect->top));
++		}
++		CGContextClip(context);
++		CGContextTranslateCTM(context, 0, CGImageGetHeight(image));
++		CGContextScaleCTM(context, 1.0, -1.0);
++		CGContextDrawImage(
++		    context, CGRectMake(0, 0, CGImageGetWidth(image), CGImageGetHeight(image)), image);
++		CGContextRestoreGState(context);
++	}
++	CGImageRelease(image);
++	RDPSessionPictureRelease(&picture);
++}
++
+ - (UIImage *)getScreenshotWithSize:(CGSize)size
+ {
+ 	NSAssert([self mfi]->bitmap_context != nil,
+@@ -478,6 +617,7 @@ out_free:
+ 	CGContextScaleCTM(UIGraphicsGetCurrentContext(), 1.0, -1.0);
+ 	CGContextDrawImage(UIGraphicsGetCurrentContext(), CGRectMake(0, 0, size.width, size.height),
+ 	                   cgImage);
++	[self drawPictureInContext:UIGraphicsGetCurrentContext() size:size];
+ 	UIImage *viewImage = UIGraphicsGetImageFromCurrentImageContext();
+ 	UIGraphicsEndImageContext();
+ 	CGImageRelease(cgImage);
+@@ -607,6 +747,12 @@ out_free:
+ 		[[self delegate] sessionBitmapContextDidChange:self];
+ }
+ 
++- (void)sessionNeedsPictureRedraw
++{
++	if ([[self delegate] respondsToSelector:@selector(sessionNeedsPictureRedraw:)])
++		[[self delegate] sessionNeedsPictureRedraw:self];
++}
++
+ - (void)sessionRequestsAuthenticationWithParams:(NSMutableDictionary *)params
+ {
+ 	if ([[self delegate] respondsToSelector:@selector(session:requestsAuthenticationWithParams:)])
+diff --git a/client/iOS/Views/RDPSessionView.h b/client/iOS/Views/RDPSessionView.h
+index 722bccc..e7ff921 100644
+--- a/client/iOS/Views/RDPSessionView.h
++++ b/client/iOS/Views/RDPSessionView.h
+@@ -23,6 +23,7 @@
+ - (void)setSession:(RDPSession *)session;
+ - (void)prepareForBitmapContextChange;
+ - (void)setNeedsDisplayInRemoteRect:(CGRect)rect;
++- (void)setNeedsDisplayForPicture;
+ - (void)setRemoteCursor:(RDPCursor *)cursor;
+ - (void)setRemoteCursorPosition:(CGPoint)position;
+ - (void)showRemoteCursor;
+diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
+index 87ed114..30a6a03 100644
+--- a/client/iOS/Views/RDPSessionView.m
++++ b/client/iOS/Views/RDPSessionView.m
+@@ -15,6 +15,7 @@
+ #include <winpr/wtypes.h>
+ #include <freerdp/locale/keyboard.h>
+ 
++#import <CoreVideo/CoreVideo.h>
+ #import <Metal/Metal.h>
+ #import <QuartzCore/CAMetalLayer.h>
+ 
+@@ -34,11 +35,15 @@
+ 	id<MTLDevice> _metalDevice;
+ 	id<MTLCommandQueue> _commandQueue;
+ 	id<MTLRenderPipelineState> _pipelineState;
++	id<MTLRenderPipelineState> _picturePipelineState;
++	CVMetalTextureCacheRef _pictureTextureCache;
++	id<MTLCommandBuffer> _lastCommandBuffer;
+ 	id<MTLTexture> _desktopTexture;
+ 	CADisplayLink *_displayLink;
+ 	RDPSessionDisplayLinkTarget *_displayLinkTarget;
+ 	CGRect _pendingDirtyRect;
+ 	BOOL _hasPendingDirtyRect;
++	BOOL _hasPendingPicture;
+ 	CGSize _drawableSize;
+ 	UIImageView *_cursorImageView;
+ 	CGPoint _cursorPosition;
+@@ -51,6 +56,8 @@
+ - (void)configureMetal;
+ - (void)configureDesktopTexture;
+ - (void)scheduleRender;
++- (BOOL)encodePicture:(const RDPSessionPicture *)picture
++        commandBuffer:(id<MTLCommandBuffer>)commandBuffer;
+ - (void)renderDisplayLink:(CADisplayLink *)displayLink;
+ @end
+ 
+@@ -86,6 +93,7 @@
+ - (void)setSession:(RDPSession *)session
+ {
+ 	_session = session;
++	[_session setViewDrawsPictures:(_picturePipelineState != nil)];
+ 	[self configureDesktopTexture];
+ 	[self setNeedsDisplayInRemoteRect:[self bounds]];
+ }
+@@ -102,6 +110,7 @@
+ 	_session = nil;
+ 	_pendingDirtyRect = CGRectNull;
+ 	_hasPendingDirtyRect = NO;
++	_hasPendingPicture = NO;
+ 	_drawableSize = CGSizeZero;
+ 	_cursorPosition = CGPointZero;
+ 	_cursorHotspot = CGPointZero;
+@@ -195,6 +204,29 @@
+ 	     "  constexpr sampler textureSampler(address::clamp_to_edge, filter::linear);\n"
+ 	     "  float4 color = desktop.sample(textureSampler, in.texCoord);\n"
+ 	     "  return float4(color.rgb, 1.0);\n"
++	     "}\n"
++	     // Parts of a 4:2:0 picture at 1:1 on the desktop texture, converted like FreeRDP does it:
++	     // BT.709, full range, one chroma sample for 2x2 pixels.
++	     // target: the origin of the picture on the desktop, the size of the desktop
++	     "vertex float4 pictureVertex(uint vertexID [[vertex_id]], "
++	     "uint instanceID [[instance_id]], constant ushort4 *rects [[buffer(0)]], "
++	     "constant float4 &target [[buffer(1)]]) {\n"
++	     "  float4 rect = float4(rects[instanceID]);\n"
++	     "  float2 corner = float2((vertexID & 2) ? rect.z : rect.x, "
++	     "(vertexID & 1) ? rect.w : rect.y);\n"
++	     "  float2 position = (target.xy + corner) / target.zw * 2.0 - 1.0;\n"
++	     "  return float4(position.x, -position.y, 0.0, 1.0);\n"
++	     "}\n"
++	     "fragment float4 pictureFragment(float4 position [[position]], "
++	     "constant float4 &target [[buffer(1)]], "
++	     "texture2d<float, access::read> luma [[texture(0)]], "
++	     "texture2d<float, access::read> chroma [[texture(1)]]) {\n"
++	     "  uint2 pixel = uint2(position.xy - target.xy);\n"
++	     "  float y = luma.read(pixel).r;\n"
++	     "  float2 uv = chroma.read(pixel / 2).rg - 128.0 / 255.0;\n"
++	     "  float3 color = float3(y + 1.5748 * uv.y, y - 0.1873 * uv.x - 0.4681 * uv.y, "
++	     "y + 1.8556 * uv.x);\n"
++	     "  return float4(saturate(color), 1.0);\n"
+ 	     "}\n";
+ 
+ 	NSError *error = nil;
+@@ -217,14 +249,29 @@
+ 	_pipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor error:&error];
+ 	[vertexFunction release];
+ 	[fragmentFunction release];
+-	[library release];
+ 
+ 	if (!_pipelineState)
+ 	{
+ 		NSLog(@"Failed to create iFreeRDP Metal pipeline: %@", error);
++		[library release];
+ 		return;
+ 	}
+ 
++	// Without this one the session converts the pictures itself.
++	vertexFunction = [library newFunctionWithName:@"pictureVertex"];
++	fragmentFunction = [library newFunctionWithName:@"pictureFragment"];
++	[descriptor setVertexFunction:vertexFunction];
++	[descriptor setFragmentFunction:fragmentFunction];
++	if (CVMetalTextureCacheCreate(kCFAllocatorDefault, nullptr, _metalDevice, nullptr,
++	                              &_pictureTextureCache) == kCVReturnSuccess)
++		_picturePipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor
++		                                                                     error:&error];
++	if (!_picturePipelineState)
++		NSLog(@"Failed to create iFreeRDP Metal picture pipeline: %@", error);
++	[vertexFunction release];
++	[fragmentFunction release];
++	[library release];
++
+ 	_displayLinkTarget = [[RDPSessionDisplayLinkTarget alloc] initWithView:self];
+ 	_displayLink = [[CADisplayLink displayLinkWithTarget:_displayLinkTarget
+ 	                                            selector:@selector(displayLinkDidFire:)] retain];
+@@ -252,7 +299,7 @@
+ 	                                                       width:width
+ 	                                                      height:height
+ 	                                                   mipmapped:NO];
+-	[descriptor setUsage:MTLTextureUsageShaderRead];
++	[descriptor setUsage:MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget];
+ 	[descriptor setStorageMode:MTLStorageModeShared];
+ 	_desktopTexture = [_metalDevice newTextureWithDescriptor:descriptor];
+ }
+@@ -260,6 +307,7 @@
+ - (void)prepareForBitmapContextChange
+ {
+ 	[_displayLink setPaused:YES];
++	_hasPendingPicture = NO;
+ 	_hasPendingDirtyRect = NO;
+ 	_pendingDirtyRect = CGRectNull;
+ 	[_desktopTexture release];
+@@ -281,9 +329,18 @@
+ 	[self scheduleRender];
+ }
+ 
++- (void)setNeedsDisplayForPicture
++{
++	if (!_desktopTexture)
++		return;
++
++	_hasPendingPicture = YES;
++	[self scheduleRender];
++}
++
+ - (void)scheduleRender
+ {
+-	if ([self window] && _displayLink && _hasPendingDirtyRect)
++	if ([self window] && _displayLink && (_hasPendingDirtyRect || _hasPendingPicture))
+ 		[_displayLink setPaused:NO];
+ }
+ 
+@@ -317,15 +374,84 @@
+ 		                                             [_desktopTexture height])];
+ }
+ 
++// Draw parts of a decoded picture to the desktop texture, straight from the decoder's memory.
++- (BOOL)encodePicture:(const RDPSessionPicture *)picture
++        commandBuffer:(id<MTLCommandBuffer>)commandBuffer
++{
++	const MTLPixelFormat formats[2] = { MTLPixelFormatR8Unorm, MTLPixelFormatRG8Unorm };
++	CVMetalTextureRef planes[2] = WINPR_C_ARRAY_INIT;
++	id<MTLTexture> textures[2] = { nil, nil };
++	for (size_t i = 0; i < ARRAYSIZE(planes); i++)
++	{
++		const CVReturn status = CVMetalTextureCacheCreateTextureFromImage(
++		    kCFAllocatorDefault, _pictureTextureCache, picture->buffer, nullptr, formats[i],
++		    CVPixelBufferGetWidthOfPlane(picture->buffer, i),
++		    CVPixelBufferGetHeightOfPlane(picture->buffer, i), i, &planes[i]);
++		if ((status == kCVReturnSuccess) && planes[i])
++			textures[i] = CVMetalTextureGetTexture(planes[i]);
++	}
++
++	id<MTLBuffer> rects =
++	    [[_metalDevice newBufferWithBytes:picture->rects
++	                               length:picture->count * sizeof(RECTANGLE_16)
++	                              options:MTLResourceStorageModeShared] autorelease];
++	id<MTLRenderCommandEncoder> encoder = nil;
++	if (textures[0] && textures[1] && rects)
++	{
++		MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
++		[[pass colorAttachments][0] setTexture:_desktopTexture];
++		[[pass colorAttachments][0] setLoadAction:MTLLoadActionLoad];
++		[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
++		encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
++	}
++
++	if (encoder)
++	{
++		const float target[4] = { (float)picture->origin.x, (float)picture->origin.y,
++			                      (float)[_desktopTexture width], (float)[_desktopTexture height] };
++		[encoder setRenderPipelineState:_picturePipelineState];
++		[encoder setVertexBuffer:rects offset:0 atIndex:0];
++		[encoder setVertexBytes:target length:sizeof(target) atIndex:1];
++		[encoder setFragmentBytes:target length:sizeof(target) atIndex:1];
++		[encoder setFragmentTexture:textures[0] atIndex:0];
++		[encoder setFragmentTexture:textures[1] atIndex:1];
++		[encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip
++		            vertexStart:0
++		            vertexCount:4
++		          instanceCount:picture->count];
++		[encoder endEncoding];
++	}
++
++	// The decoder must not reuse the memory before the GPU has read it.
++	CVMetalTextureRef luma = planes[0];
++	CVMetalTextureRef chroma = planes[1];
++	CVPixelBufferRef buffer = CVPixelBufferRetain(picture->buffer);
++	[commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
++	    (void)completed;
++	    if (luma)
++		    CFRelease(luma);
++	    if (chroma)
++		    CFRelease(chroma);
++	    CVPixelBufferRelease(buffer);
++	}];
++	CVMetalTextureCacheFlush(_pictureTextureCache, 0);
++	return encoder != nil;
++}
++
+ - (void)renderDisplayLink:(CADisplayLink *)displayLink
+ {
+ 	(void)displayLink;
+-	if (!_hasPendingDirtyRect || !_desktopTexture || !_pipelineState)
++	if ((!_hasPendingDirtyRect && !_hasPendingPicture) || !_desktopTexture || !_pipelineState)
+ 	{
+ 		[_displayLink setPaused:YES];
+ 		return;
+ 	}
+ 
++	// The upload below must not change the desktop texture while the GPU reads it: where a picture
++	// is shown, the bitmap context is out of date. Try again with the next refresh.
++	if (_lastCommandBuffer && ([_lastCommandBuffer status] < MTLCommandBufferStatusCompleted))
++		return;
++
+ 	CGContextRef bitmapContext = (_session != nil) ? [_session bitmapContext] : nil;
+ 	BYTE *source = bitmapContext ? CGBitmapContextGetData(bitmapContext) : nullptr;
+ 	if (!source)
+@@ -334,29 +460,44 @@
+ 		return;
+ 	}
+ 
++	id<CAMetalDrawable> drawable = [(CAMetalLayer *)[self layer] nextDrawable];
++	id<MTLCommandBuffer> commandBuffer = drawable ? [_commandQueue commandBuffer] : nil;
++	if (!commandBuffer)
++	{
++		[_displayLink setPaused:YES];
++		return;
++	}
++
++	const BOOL hasDirtyRect = _hasPendingDirtyRect;
+ 	CGRect dirtyRect = _pendingDirtyRect;
+ 	_pendingDirtyRect = CGRectNull;
+ 	_hasPendingDirtyRect = NO;
+-	NSUInteger x = (NSUInteger)CGRectGetMinX(dirtyRect);
+-	NSUInteger y = (NSUInteger)CGRectGetMinY(dirtyRect);
+-	NSUInteger width = (NSUInteger)CGRectGetWidth(dirtyRect);
+-	NSUInteger height = (NSUInteger)CGRectGetHeight(dirtyRect);
+-	NSUInteger bytesPerRow = CGBitmapContextGetBytesPerRow(bitmapContext);
+-	const NSUInteger bytesPerPixel = 4;
+-	MTLRegion region = MTLRegionMake2D(x, y, width, height);
+-	[_desktopTexture replaceRegion:region
+-	                   mipmapLevel:0
+-	                     withBytes:source + (y * bytesPerRow) + (x * bytesPerPixel)
+-	                   bytesPerRow:bytesPerRow];
++	_hasPendingPicture = NO;
+ 
+-	id<CAMetalDrawable> drawable = [(CAMetalLayer *)[self layer] nextDrawable];
+-	if (!drawable)
++	// Get the picture first: if the session updates the bitmap context after this, it also
++	// requests another redraw.
++	RDPSessionPicture picture = [_session copyPictureInRect:dirtyRect undrawn:YES];
++	if (hasDirtyRect)
+ 	{
+-		_pendingDirtyRect = dirtyRect;
+-		_hasPendingDirtyRect = YES;
+-		[_displayLink setPaused:YES];
+-		return;
++		NSUInteger x = (NSUInteger)CGRectGetMinX(dirtyRect);
++		NSUInteger y = (NSUInteger)CGRectGetMinY(dirtyRect);
++		NSUInteger width = (NSUInteger)CGRectGetWidth(dirtyRect);
++		NSUInteger height = (NSUInteger)CGRectGetHeight(dirtyRect);
++		NSUInteger bytesPerRow = CGBitmapContextGetBytesPerRow(bitmapContext);
++		const NSUInteger bytesPerPixel = 4;
++		MTLRegion region = MTLRegionMake2D(x, y, width, height);
++		[_desktopTexture replaceRegion:region
++		                   mipmapLevel:0
++		                     withBytes:source + (y * bytesPerRow) + (x * bytesPerPixel)
++		                   bytesPerRow:bytesPerRow];
++	}
++	if (picture.buffer && ![self encodePicture:&picture commandBuffer:commandBuffer])
++	{
++		NSLog(@"Failed to draw a decoded picture with Metal");
++		// from the next picture on they go to the bitmap context
++		[_session setViewDrawsPictures:NO];
+ 	}
++	RDPSessionPictureRelease(&picture);
+ 
+ 	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+ 	[[pass colorAttachments][0] setTexture:[drawable texture]];
+@@ -364,7 +505,6 @@
+ 	[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
+ 	[[pass colorAttachments][0] setClearColor:MTLClearColorMake(0.0, 0.0, 0.0, 1.0)];
+ 
+-	id<MTLCommandBuffer> commandBuffer = [_commandQueue commandBuffer];
+ 	id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+ 	[encoder setRenderPipelineState:_pipelineState];
+ 	[encoder setFragmentTexture:_desktopTexture atIndex:0];
+@@ -372,9 +512,10 @@
+ 	[encoder endEncoding];
+ 	[commandBuffer presentDrawable:drawable];
+ 	[commandBuffer commit];
++	[_lastCommandBuffer release];
++	_lastCommandBuffer = [commandBuffer retain];
+ 
+-	if (!_hasPendingDirtyRect)
+-		[_displayLink setPaused:YES];
++	[_displayLink setPaused:YES];
+ }
+ 
+ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+@@ -587,6 +728,10 @@ static BOOL IsModifierHIDUsage(UIKeyboardHIDUsage usage)
+ 	[_displayLink release];
+ 	[_displayLinkTarget release];
+ 	[_desktopTexture release];
++	[_lastCommandBuffer release];
++	[_picturePipelineState release];
++	if (_pictureTextureCache)
++		CFRelease(_pictureTextureCache);
+ 	[_pipelineState release];
+ 	[_commandQueue release];
+ 	[_metalDevice release];
+diff --git a/include/freerdp/client/rdpgfx.h b/include/freerdp/client/rdpgfx.h
+index 6d97ef9..f854f33 100644
+--- a/include/freerdp/client/rdpgfx.h
++++ b/include/freerdp/client/rdpgfx.h
+@@ -131,6 +131,29 @@ extern "C"
+ 	typedef void (*pcRdpgfxDecodeResult)(RdpgfxClientContext* context, UINT16 codecId,
+ 	                                     const FREERDP_DECODE_RESULT* result, UINT64 decodeNS);
+ 
++	/** @brief Offer a decoded AVC420 or AV1 picture to the client
++	 *
++	 *  A client that draws the picture itself saves the conversion to RGB and the copies to the
++	 *  buffer of the output. Where it does, this buffer is out of date until the callback is
++	 *  called with \b nullptr as picture. The buffer is then about to be updated, and the client
++	 *  must stop drawing the last picture.
++	 *
++	 *  Called with RdpgfxClientContext::mux held.
++	 *
++	 *  @param context The channel context
++	 *  @param picture See h264_context_get_picture(), take a reference to use it after returning
++	 *  @param originX The horizontal position of the picture on the output
++	 *  @param originY The vertical position of the picture on the output
++	 *  @param rects The updated areas, relative to the picture
++	 *  @param numRects The number of rectangles
++	 *
++	 *  @return \b TRUE if the client draws the picture, \b FALSE to have it converted
++	 *  @since version 3.36.0
++	 */
++	typedef BOOL (*pcRdpgfxVideoPicture)(RdpgfxClientContext* context, void* picture,
++	                                     UINT32 originX, UINT32 originY, const RECTANGLE_16* rects,
++	                                     UINT32 numRects);
++
+ 	struct s_rdpgfx_client_context
+ 	{
+ 		void* handle;
+@@ -197,6 +220,8 @@ extern "C"
+ 		RDPGFX_CAPSET ConfirmedCaps;
+ 		/* Set by the channel, the renderer calls it. @since version 3.34.0 */
+ 		pcRdpgfxDecodeResult DecodeResult;
++		/* Optional, set by the client after gdi_graphics_pipeline_init. @since version 3.36.0 */
++		pcRdpgfxVideoPicture VideoPicture;
+ 	};
+ 
+ 	FREERDP_API void rdpgfx_client_context_free(RdpgfxClientContext* context);
+diff --git a/include/freerdp/codec/av1.h b/include/freerdp/codec/av1.h
+index d9bbb7b..df83531 100644
+--- a/include/freerdp/codec/av1.h
++++ b/include/freerdp/codec/av1.h
+@@ -51,7 +51,9 @@ extern "C"
+ 		FREERDP_AV1_CONTEXT_OPTION_CQ_LEVEL, /**< the quality of FREERDP_AV1_Q and FREERDP_AV1_CQ,
+ 		                                          1 to 63 (lower is better); 0 leaves libaom's */
+ 		FREERDP_AV1_CONTEXT_OPTION_THREADS,  /**< encoder threads, 0 for up to 4 */
+-		FREERDP_AV1_CONTEXT_OPTION_SPEED     /**< libaom's cpu-used, 0 (slowest) to 12 */
++		FREERDP_AV1_CONTEXT_OPTION_SPEED,    /**< libaom's cpu-used, 0 (slowest) to 12 */
++		FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE /**< see H264_CONTEXT_OPTION_HW_PICTURE,
++		                                           @since version 3.36.0 */
+ 	} FREERDP_AV1_CONTEXT_OPTION;
+ 
+ 	WINPR_ATTR_NODISCARD
+@@ -92,6 +94,25 @@ extern "C"
+ 	FREERDP_API BOOL freerdp_av1_context_get_last_decode(const FREERDP_AV1_CONTEXT* av1,
+ 	                                                     FREERDP_DECODE_RESULT* result);
+ 
++	/** @brief Get the last picture of freerdp_av1_decompress() as the platform's own object, see
++	 *  h264_context_get_picture()
++	 *
++	 *  @since version 3.36.0
++	 */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API void* freerdp_av1_context_get_picture(const FREERDP_AV1_CONTEXT* av1);
++
++	/** @brief Convert parts of the picture of freerdp_av1_context_get_picture() to RGB, see
++	 *  h264_context_convert_picture()
++	 *
++	 *  @since version 3.36.0
++	 */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API BOOL freerdp_av1_context_convert_picture(FREERDP_AV1_CONTEXT* av1, BYTE* pDstData,
++	                                                     DWORD DstFormat, UINT32 nDstStep,
++	                                                     const RECTANGLE_16* regionRects,
++	                                                     UINT32 numRegionRects);
++
+ 	FREERDP_API void freerdp_av1_context_free(FREERDP_AV1_CONTEXT* av1);
+ 
+ 	/** @brief create a new encoder/decoder instance for AV1 streams
+diff --git a/include/freerdp/codec/h264.h b/include/freerdp/codec/h264.h
+index 2057f90..a563236 100644
+--- a/include/freerdp/codec/h264.h
++++ b/include/freerdp/codec/h264.h
+@@ -72,6 +72,9 @@ extern "C"
+ 		H264_CONTEXT_OPTION_HEVC444,   /** with H264_CONTEXT_OPTION_HEVC: the stream is HEVC 4:4:4
+ 		                                  (Range Extensions), select a subsystem that can decode it,
+ 		                                  fails if none can, decoder only */
++		H264_CONTEXT_OPTION_HW_PICTURE, /** set to get pictures as they come from the decoder, see
++		                                   h264_context_get_picture, decoder only,
++		                                   @since version 3.36.0 */
+ 	} H264_CONTEXT_OPTION;
+ 
+ 	FREERDP_API void free_h264_metablock(RDPGFX_H264_METABLOCK* meta);
+@@ -161,6 +164,40 @@ extern "C"
+ 	FREERDP_API BOOL h264_context_get_last_decode(const H264_CONTEXT* h264,
+ 	                                              FREERDP_DECODE_RESULT* result);
+ 
++	/** @brief Get the last picture of avc420_decompress() as the platform's own object
++	 *
++	 *  With H264_CONTEXT_OPTION_HW_PICTURE set and a decoder that supports it,
++	 *  avc420_decompress() does not write to its destination. The caller uses the picture, or
++	 *  converts it with h264_context_convert_picture(). A decode without a new picture keeps the
++	 *  last one.
++	 *
++	 *  @param h264 The decoder context
++	 *
++	 *  @return With Apple VideoToolbox a CVPixelBufferRef (4:2:0, two planes, readable by the GPU)
++	 *          owned by the context. \b nullptr if avc420_decompress() converted the picture.
++	 *  @since version 3.36.0
++	 */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API void* h264_context_get_picture(const H264_CONTEXT* h264);
++
++	/** @brief Convert parts of the picture of h264_context_get_picture() to RGB
++	 *
++	 *  @param h264 The decoder context
++	 *  @param pDstData The destination, as large as the size set with h264_context_reset()
++	 *  @param DstFormat The color format of the destination
++	 *  @param nDstStep The size of a line in bytes of the destination
++	 *  @param regionRects The parts to convert
++	 *  @param numRegionRects The number of rectangles
++	 *
++	 *  @return \b TRUE for success, \b FALSE without a picture or for invalid rectangles
++	 *  @since version 3.36.0
++	 */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API BOOL h264_context_convert_picture(H264_CONTEXT* h264, BYTE* pDstData,
++	                                              DWORD DstFormat, UINT32 nDstStep,
++	                                              const RECTANGLE_16* regionRects,
++	                                              UINT32 numRegionRects);
++
+ 	FREERDP_API void h264_context_free(H264_CONTEXT* h264);
+ 
+ 	WINPR_ATTR_MALLOC(h264_context_free, 1)
+diff --git a/include/freerdp/gdi/gfx.h b/include/freerdp/gdi/gfx.h
+index 232b49d..98b75f5 100644
+--- a/include/freerdp/gdi/gfx.h
++++ b/include/freerdp/gdi/gfx.h
+@@ -64,6 +64,9 @@ extern "C"
+ #else
+ 	    void* reservedHEVC;
+ #endif
++		REGION16 pictureRegion; /** where the client draws the last picture and data is out of date,
++		                         *  see pcRdpgfxVideoPicture @since version 3.36.0 */
++		UINT32 pictureCodec;    /** the RDPGFX_CODECID_* of that picture @since version 3.36.0 */
+ 	};
+ 	typedef struct gdi_gfx_surface gdiGfxSurface;
+ 
+diff --git a/libfreerdp/codec/av1.c b/libfreerdp/codec/av1.c
+index 3de4b2c..b3d22db 100644
+--- a/libfreerdp/codec/av1.c
++++ b/libfreerdp/codec/av1.c
+@@ -95,8 +95,10 @@ struct S_FREERDP_AV1_CONTEXT
+ 	int webcodecs; /* VideoDecoder handle, 0 if unused */
+ #endif
+ #if defined(WITH_AV1_VIDEOTOOLBOX)
+-	AV1_VT* vt;    /* nullptr without a hardware AV1 decoder */
+-	bool vtStream; /* the current stream is VideoToolbox's (else the software decoder's) */
++	AV1_VT* vt;       /* nullptr without a hardware AV1 decoder */
++	bool vtStream;    /* the current stream is VideoToolbox's (else the software decoder's) */
++	bool hwPicture;   /* FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE */
++	bool unconverted; /* the last picture is VideoToolbox's and was not converted */
+ #endif
+ 	BYTE* yuvdata[3];
+ 	UINT32 yuvWidth;
+@@ -228,6 +230,14 @@ static BOOL av1_aom_damage(const FREERDP_AV1_CONTEXT* av1, const RECTANGLE_16* r
+ BOOL freerdp_av1_context_set_option(FREERDP_AV1_CONTEXT* av1, FREERDP_AV1_CONTEXT_OPTION option,
+                                     UINT32 value)
+ {
++	if (option == FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE)
++	{
++#if defined(WITH_AV1_VIDEOTOOLBOX)
++		av1->hwPicture = value != 0;
++#endif
++		/* only a request, the other decoders have no such pictures */
++		return !av1->encoder;
++	}
+ #if defined(WITH_LIBAOM)
+ 	switch (option)
+ 	{
+@@ -301,6 +311,10 @@ BOOL freerdp_av1_context_set_option(FREERDP_AV1_CONTEXT* av1, FREERDP_AV1_CONTEX
+ 
+ UINT32 freerdp_av1_context_get_option(FREERDP_AV1_CONTEXT* av1, FREERDP_AV1_CONTEXT_OPTION option)
+ {
++#if defined(WITH_AV1_VIDEOTOOLBOX)
++	if (option == FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE)
++		return av1->hwPicture ? 1 : 0;
++#endif
+ #if defined(WITH_LIBAOM)
+ 	switch (option)
+ 	{
+@@ -735,6 +749,56 @@ static INT32 av1_dav1d_drain_one(FREERDP_AV1_CONTEXT* av1, BYTE* pDstData, DWORD
+ }
+ #endif
+ 
++#if defined(WITH_AV1_VIDEOTOOLBOX)
++static INT32 av1_convert_vt_picture(FREERDP_AV1_CONTEXT* av1, BYTE* pDstData, DWORD DstFormat,
++                                    UINT32 nDstStep, UINT32 nDstWidth, UINT32 nDstHeight,
++                                    const RECTANGLE_16* regionRects, UINT32 numRegionRect)
++{
++	AV1_VT_PICTURE pic = WINPR_C_ARRAY_INIT;
++	if (!av1_vt_get_planes(av1->vt, &pic))
++		return -1;
++	return av1_convert_planar(av1, pic.i444, pic.planes, pic.strides, pic.width, pic.height,
++	                          pDstData, DstFormat, nDstStep, nDstWidth, nDstHeight, regionRects,
++	                          numRegionRect);
++}
++#endif
++
++void* freerdp_av1_context_get_picture(WINPR_ATTR_UNUSED const FREERDP_AV1_CONTEXT* av1)
++{
++#if defined(WITH_AV1_VIDEOTOOLBOX)
++	if (av1 && av1->unconverted)
++		return av1_vt_get_image(av1->vt);
++#endif
++	return nullptr;
++}
++
++BOOL freerdp_av1_context_convert_picture(WINPR_ATTR_UNUSED FREERDP_AV1_CONTEXT* av1,
++                                         WINPR_ATTR_UNUSED BYTE* pDstData,
++                                         WINPR_ATTR_UNUSED DWORD DstFormat,
++                                         WINPR_ATTR_UNUSED UINT32 nDstStep,
++                                         WINPR_ATTR_UNUSED const RECTANGLE_16* regionRects,
++                                         WINPR_ATTR_UNUSED UINT32 numRegionRects)
++{
++#if defined(WITH_AV1_VIDEOTOOLBOX)
++	if (av1 && av1->unconverted && pDstData)
++		return av1_convert_vt_picture(av1, pDstData, DstFormat, nDstStep, av1->yuvWidth,
++		                              av1->yuvHeight, regionRects, numRegionRects) == TRUE;
++#endif
++	return FALSE;
++}
++
++#if defined(WITH_DAV1D) || defined(WITH_LIBAOM)
++static void av1_software_decoded(FREERDP_AV1_CONTEXT* av1, BOOL picture)
++{
++	av1->lastDecode.status = picture ? FREERDP_DECODE_PICTURE : FREERDP_DECODE_NO_PICTURE;
++#if defined(WITH_AV1_VIDEOTOOLBOX)
++	/* until then the last one of VideoToolbox can still be converted */
++	if (picture)
++		av1->unconverted = false;
++#endif
++}
++#endif
++
+ BOOL freerdp_av1_context_get_last_decode(const FREERDP_AV1_CONTEXT* av1,
+                                          FREERDP_DECODE_RESULT* result)
+ {
+@@ -769,13 +833,16 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
+ 	if (av1->vt && av1->vtStream)
+ 	{
+ 		av1->lastDecode.backend = "VideoToolbox";
+-		AV1_VT_PICTURE pic = WINPR_C_ARRAY_INIT;
+-		const INT32 vrc = av1_vt_decode(av1->vt, pSrcData, SrcSize, &pic);
++		const INT32 vrc = av1_vt_decode(av1->vt, pSrcData, SrcSize);
+ 		if (vrc == TRUE)
+ 		{
+-			const INT32 crc = av1_convert_planar(av1, pic.i444, pic.planes, pic.strides, pic.width,
+-			                                     pic.height, pDstData, DstFormat, nDstStep,
+-			                                     nDstWidth, nDstHeight, regionRects, numRegionRect);
++			/* the caller converts what it needs, see freerdp_av1_context_get_picture */
++			av1->unconverted = av1->hwPicture && (av1_vt_get_image(av1->vt) != nullptr);
++			const INT32 crc =
++			    av1->unconverted
++			        ? TRUE
++			        : av1_convert_vt_picture(av1, pDstData, DstFormat, nDstStep, nDstWidth,
++			                                 nDstHeight, regionRects, numRegionRect);
+ 			if (crc >= 0)
+ 				av1->lastDecode.status = FREERDP_DECODE_PICTURE;
+ 			return crc;
+@@ -877,7 +944,7 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
+ 		picture = TRUE;
+ 	}
+ 
+-	av1->lastDecode.status = picture ? FREERDP_DECODE_PICTURE : FREERDP_DECODE_NO_PICTURE;
++	av1_software_decoded(av1, picture);
+ 	return TRUE;
+ #elif defined(WITH_LIBAOM)
+ 	BOOL picture = FALSE;
+@@ -964,7 +1031,7 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
+ 		picture = TRUE;
+ 	}
+ 
+-	av1->lastDecode.status = picture ? FREERDP_DECODE_PICTURE : FREERDP_DECODE_NO_PICTURE;
++	av1_software_decoded(av1, picture);
+ 	return TRUE;
+ #endif
+ }
+@@ -1023,6 +1090,7 @@ BOOL freerdp_av1_context_reset(FREERDP_AV1_CONTEXT* av1, UINT32 width, UINT32 he
+ 		}
+ 		else
+ 			av1_vt_reset(av1->vt);
++		av1->unconverted = false;
+ 		av1->vtStream = (av1->vt != nullptr);
+ #endif
+ #if defined(WITH_AV1_WEBCODECS)
+@@ -1260,4 +1328,19 @@ FREERDP_AV1_CONTEXT* freerdp_av1_context_new(BOOL Compressor)
+ 	ctx->log = WLog_Get(TAG);
+ 	return ctx;
+ }
++
++void* freerdp_av1_context_get_picture(WINPR_ATTR_UNUSED const FREERDP_AV1_CONTEXT* av1)
++{
++	return nullptr;
++}
++
++BOOL freerdp_av1_context_convert_picture(WINPR_ATTR_UNUSED FREERDP_AV1_CONTEXT* av1,
++                                         WINPR_ATTR_UNUSED BYTE* pDstData,
++                                         WINPR_ATTR_UNUSED DWORD DstFormat,
++                                         WINPR_ATTR_UNUSED UINT32 nDstStep,
++                                         WINPR_ATTR_UNUSED const RECTANGLE_16* regionRects,
++                                         WINPR_ATTR_UNUSED UINT32 numRegionRects)
++{
++	return FALSE;
++}
+ #endif
+diff --git a/libfreerdp/codec/av1_videotoolbox.c b/libfreerdp/codec/av1_videotoolbox.c
+index 2604e32..43db13c 100644
+--- a/libfreerdp/codec/av1_videotoolbox.c
++++ b/libfreerdp/codec/av1_videotoolbox.c
+@@ -60,16 +60,16 @@ struct S_AV1_VT
+ 	CMVideoFormatDescriptionRef format;
+ 	BYTE* seq; /* the sequence header OBU the session was made for */
+ 	size_t seqSize;
+-	BOOL i444;
+ 	BOOL decoded; /* a frame of the session's stream came out */
+ 
+ 	BYTE* sample; /* the temporal unit without temporal delimiters and padding */
+ 	size_t sampleCapacity;
+ 
+-	OSStatus outStatus;         /* of the last output callback */
+-	CVImageBufferRef pending;   /* the output of the last decode */
+-	CVPixelBufferRef handedOut; /* locked, its planes are in the caller's AV1_VT_PICTURE */
+-	BYTE* chroma[2];            /* Cb and Cr of a bi-planar picture, apart */
++	OSStatus outStatus;       /* of the last output callback */
++	CVImageBufferRef pending; /* the output of the last decode */
++	CVPixelBufferRef picture; /* the last picture */
++	BOOL locked;              /* the planes of picture are in the caller's AV1_VT_PICTURE */
++	BYTE* chroma[2];          /* Cb and Cr of a bi-planar picture, apart */
+ 	size_t chromaSize;
+ };
+ 
+@@ -252,22 +252,23 @@ static BOOL av1_vt_parse_sequence_header(const BYTE* p, size_t size, AV1_VT_SEQ*
+ 
+ static void av1_vt_release_picture(AV1_VT* vt)
+ {
+-	if (vt->handedOut)
+-	{
+-		CVPixelBufferUnlockBaseAddress(vt->handedOut, kCVPixelBufferLock_ReadOnly);
+-		CVPixelBufferRelease(vt->handedOut);
+-		vt->handedOut = nullptr;
+-	}
+-	if (vt->pending)
+-	{
+-		CVPixelBufferRelease(vt->pending);
+-		vt->pending = nullptr;
+-	}
++	if (vt->locked)
++		CVPixelBufferUnlockBaseAddress(vt->picture, kCVPixelBufferLock_ReadOnly);
++	CVPixelBufferRelease(vt->picture);
++	vt->picture = nullptr;
++	vt->locked = FALSE;
+ }
+ 
++static void av1_vt_release_pending(AV1_VT* vt)
++{
++	CVPixelBufferRelease(vt->pending);
++	vt->pending = nullptr;
++}
++
++/* The last picture stays, it doesn't depend on the session */
+ static void av1_vt_close(AV1_VT* vt)
+ {
+-	av1_vt_release_picture(vt);
++	av1_vt_release_pending(vt);
+ 	if (vt->session)
+ 	{
+ 		VTDecompressionSessionInvalidate(vt->session);
+@@ -370,8 +371,21 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
+ 		                          : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+ 	SInt32 pf = WINPR_ASSERTING_INT_CAST(SInt32, pixelFormat);
+ 	CFNumberRef pfNumber = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pf);
+-	CFDictionaryRef attributes =
+-	    pfNumber ? av1_vt_dictionary(kCVPixelBufferPixelFormatTypeKey, pfNumber) : nullptr;
++	CFDictionaryRef surface =
++	    CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
++	                       &kCFTypeDictionaryValueCallBacks);
++	CFDictionaryRef attributes = nullptr;
++	if (pfNumber && surface)
++	{
++		/* the last two let Metal read the pictures */
++		const void* keys[] = { kCVPixelBufferPixelFormatTypeKey,
++			                   kCVPixelBufferIOSurfacePropertiesKey,
++			                   kCVPixelBufferMetalCompatibilityKey };
++		const void* values[] = { pfNumber, surface, kCFBooleanTrue };
++		attributes = CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
++		                                &kCFTypeDictionaryKeyCallBacks,
++		                                &kCFTypeDictionaryValueCallBacks);
++	}
+ 	CFDictionaryRef specification = av1_vt_dictionary(
+ 	    kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder, kCFBooleanTrue);
+ 
+@@ -413,7 +427,6 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
+ 	}
+ 	memcpy(vt->seq, obu, obuSize);
+ 	vt->seqSize = obuSize;
+-	vt->i444 = i444;
+ 	WLog_Print(vt->log, WLOG_DEBUG,
+ 	           "VideoToolbox AV1 session: profile %" PRIu32 " level %" PRIu32 " %s %" PRIu32
+ 	           "x%" PRIu32 " %s range",
+@@ -426,6 +439,8 @@ out:
+ 		CFRelease(specification);
+ 	if (attributes)
+ 		CFRelease(attributes);
++	if (surface)
++		CFRelease(surface);
+ 	if (pfNumber)
+ 		CFRelease(pfNumber);
+ 	if (extensions)
+@@ -466,22 +481,39 @@ static BOOL av1_vt_reserve(AV1_VT* vt, size_t size)
+ 	return TRUE;
+ }
+ 
+-/* Hand the decoded picture to the caller: lock it, split a bi-planar CbCr plane. */
+-static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
++void* av1_vt_get_image(const AV1_VT* vt)
+ {
+-	CVPixelBufferRef buffer = vt->pending;
+-	vt->pending = nullptr;
+-	if (CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
++	WINPR_ASSERT(vt);
++	if (!vt->picture)
++		return nullptr;
++	switch (CVPixelBufferGetPixelFormatType(vt->picture))
+ 	{
+-		CVPixelBufferRelease(buffer);
+-		return -1;
++		case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
++		case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
++			return vt->picture;
++		default:
++			return nullptr;
+ 	}
+-	vt->handedOut = buffer;
++}
++
++/* Lock the last picture, split a bi-planar CbCr plane. */
++BOOL av1_vt_get_planes(AV1_VT* vt, AV1_VT_PICTURE* pic)
++{
++	WINPR_ASSERT(vt);
++	WINPR_ASSERT(pic);
++
++	CVPixelBufferRef buffer = vt->picture;
++	if (!buffer)
++		return FALSE;
++	if (!vt->locked &&
++	    (CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess))
++		return FALSE;
++	vt->locked = TRUE;
+ 
+ 	const size_t planes = CVPixelBufferGetPlaneCount(buffer);
+ 	pic->width = WINPR_ASSERTING_INT_CAST(UINT32, CVPixelBufferGetWidth(buffer));
+ 	pic->height = WINPR_ASSERTING_INT_CAST(UINT32, CVPixelBufferGetHeight(buffer));
+-	pic->i444 = vt->i444;
++	pic->i444 = CVPixelBufferGetWidthOfPlane(buffer, 1) == CVPixelBufferGetWidth(buffer);
+ 	pic->planes[0] = CVPixelBufferGetBaseAddressOfPlane(buffer, 0);
+ 	pic->strides[0] =
+ 	    WINPR_ASSERTING_INT_CAST(UINT32, CVPixelBufferGetBytesPerRowOfPlane(buffer, 0));
+@@ -499,7 +531,7 @@ static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
+ 	if (planes != 2)
+ 	{
+ 		WLog_Print(vt->log, WLOG_ERROR, "VideoToolbox picture with %" PRIuz " planes", planes);
+-		return -1;
++		return FALSE;
+ 	}
+ 
+ 	const size_t cw = CVPixelBufferGetWidthOfPlane(buffer, 1);
+@@ -507,7 +539,7 @@ static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
+ 	const size_t stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1);
+ 	const BYTE* cbcr = CVPixelBufferGetBaseAddressOfPlane(buffer, 1);
+ 	if (!cbcr || (stride < 2 * cw))
+-		return -1;
++		return FALSE;
+ 	if (cw * ch > vt->chromaSize)
+ 	{
+ 		for (size_t i = 0; i < 2; i++)
+@@ -517,7 +549,7 @@ static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
+ 		}
+ 		vt->chromaSize = (vt->chroma[0] && vt->chroma[1]) ? cw * ch : 0;
+ 		if (vt->chromaSize == 0)
+-			return -1;
++			return FALSE;
+ 	}
+ 	for (size_t y = 0; y < ch; y++)
+ 	{
+@@ -536,13 +568,10 @@ static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
+ 	return TRUE;
+ }
+ 
+-INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize, AV1_VT_PICTURE* pic)
++INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize)
+ {
+ 	WINPR_ASSERT(vt);
+ 	WINPR_ASSERT(pSrcData || (SrcSize == 0));
+-	WINPR_ASSERT(pic);
+-
+-	av1_vt_release_picture(vt);
+ 
+ 	/* First check the whole temporal unit, so that bad input changes nothing, and see whether
+ 	 * it carries a frame at all (a temporal unit may hold a sequence header only). */
+@@ -645,7 +674,7 @@ INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize, AV1_VT_PIC
+ 
+ 	if (status != noErr)
+ 	{
+-		av1_vt_release_picture(vt);
++		av1_vt_release_pending(vt);
+ 		if (!vt->decoded)
+ 		{
+ 			/* The first frame of the stream: a software decoder can take over from here. */
+@@ -662,13 +691,18 @@ INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize, AV1_VT_PIC
+ 	if (!vt->pending)
+ 		return FALSE;
+ 	vt->decoded = TRUE;
+-	return av1_vt_picture(vt, pic);
++	av1_vt_release_picture(vt);
++	vt->picture = vt->pending;
++	vt->pending = nullptr;
++	return TRUE;
+ }
+ 
+ void av1_vt_reset(AV1_VT* vt)
+ {
+-	if (vt)
+-		av1_vt_close(vt);
++	if (!vt)
++		return;
++	av1_vt_close(vt);
++	av1_vt_release_picture(vt);
+ }
+ 
+ AV1_VT* av1_vt_new(wLog* log)
+@@ -692,7 +726,7 @@ void av1_vt_free(AV1_VT* vt)
+ {
+ 	if (!vt)
+ 		return;
+-	av1_vt_close(vt);
++	av1_vt_reset(vt);
+ 	for (size_t i = 0; i < 2; i++)
+ 		winpr_aligned_free(vt->chroma[i]);
+ 	free(vt->sample);
+diff --git a/libfreerdp/codec/av1_videotoolbox.h b/libfreerdp/codec/av1_videotoolbox.h
+index 75bb057..40b5d81 100644
+--- a/libfreerdp/codec/av1_videotoolbox.h
++++ b/libfreerdp/codec/av1_videotoolbox.h
+@@ -25,7 +25,8 @@
+ 
+ typedef struct S_AV1_VT AV1_VT;
+ 
+-/** A decoded picture: 8 bit planar YUV, valid until the next call on the decoder. */
++/** A decoded picture: 8 bit planar YUV, valid until the next picture is decoded or the decoder is
++ * reset. */
+ typedef struct
+ {
+ 	const BYTE* planes[3];
+@@ -50,12 +51,19 @@ void av1_vt_reset(AV1_VT* vt);
+ 
+ /** Decode one temporal unit (low overhead bitstream format, as libaom writes it).
+  *
+- * @return TRUE and @p pic filled when a frame was shown, FALSE when none was,
++ * @return TRUE when a frame was shown, FALSE when none was (the last picture is kept),
+  *         AV1_VT_UNSUPPORTED when VideoToolbox can't decode this stream (no frame of it was
+  *         decoded, so a software decoder can start with the same temporal unit),
+  *         AV1_VT_INVALID for bad input (nothing changed), or another negative value when
+  *         VideoToolbox failed in the middle of the stream.
+  */
+-INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize, AV1_VT_PICTURE* pic);
++INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize);
++
++/** @return the last picture as a CVPixelBufferRef for the GPU, or nullptr when there is none or it
++ * isn't 4:2:0. The decoder owns it, until the next picture is decoded or the decoder is reset. */
++void* av1_vt_get_image(const AV1_VT* vt);
++
++/** Fill @p pic with the planes of the last picture. */
++BOOL av1_vt_get_planes(AV1_VT* vt, AV1_VT_PICTURE* pic);
+ 
+ #endif /* FREERDP_LIB_CODEC_AV1_VIDEOTOOLBOX_H */
+diff --git a/libfreerdp/codec/h264.c b/libfreerdp/codec/h264.c
+index 3240d62..d179909 100644
+--- a/libfreerdp/codec/h264.c
++++ b/libfreerdp/codec/h264.c
+@@ -131,6 +131,7 @@ void h264_set_decoded_i420(H264_CONTEXT* h264, BYTE* const plane[3], const UINT3
+ 	h264->YUVHeight = height;
+ 	h264->yuv444 = FALSE;
+ 	h264->nv12 = FALSE;
++	h264->picture = nullptr;
+ }
+ 
+ void h264_set_decoded_nv12(H264_CONTEXT* h264, BYTE* pY, UINT32 yStride, BYTE* pUV, UINT32 uvStride,
+@@ -149,6 +150,7 @@ void h264_set_decoded_nv12(H264_CONTEXT* h264, BYTE* pY, UINT32 yStride, BYTE* p
+ 	h264->YUVHeight = height;
+ 	h264->yuv444 = FALSE;
+ 	h264->nv12 = TRUE;
++	h264->picture = nullptr;
+ }
+ 
+ void h264_clear_decoded(H264_CONTEXT* h264)
+@@ -164,6 +166,7 @@ void h264_clear_decoded(H264_CONTEXT* h264)
+ 	h264->YUVWidth = 0;
+ 	h264->YUVHeight = 0;
+ 	h264->nv12 = FALSE;
++	h264->picture = nullptr;
+ }
+ 
+ WINPR_ATTR_NODISCARD
+@@ -303,6 +306,47 @@ static BOOL yuv444_planes_decode(H264_CONTEXT* h264, DWORD DstFormat, BYTE* pDst
+ 	return TRUE;
+ }
+ 
++WINPR_ATTR_NODISCARD
++static BOOL h264_convert_picture(H264_CONTEXT* h264, DWORD DstFormat, BYTE* pDstData,
++                                 UINT32 nDstStep, const RECTANGLE_16* regionRects,
++                                 UINT32 numRegionRects)
++{
++	WINPR_ASSERT(h264);
++
++	if (h264->yuv444)
++		return yuv444_planes_decode(h264, DstFormat, pDstData, nDstStep, regionRects,
++		                            numRegionRects);
++
++	if (h264->nv12)
++	{
++		const BYTE* pNV12[2] = { h264->pYUVData[0], h264->pYUVData[1] };
++		const UINT32 nv12Stride[2] = { h264->iStride[0], h264->iStride[1] };
++		return yuv420_context_decode_nv12(h264->yuv, pNV12, nv12Stride, h264->YUVHeight, DstFormat,
++		                                  pDstData, nDstStep, regionRects, numRegionRects);
++	}
++
++	const BYTE* pYUVData[3] = { h264->pYUVData[0], h264->pYUVData[1], h264->pYUVData[2] };
++	return yuv420_context_decode(h264->yuv, pYUVData, h264->iStride, h264->YUVHeight, DstFormat,
++	                             pDstData, nDstStep, regionRects, numRegionRects);
++}
++
++void* h264_context_get_picture(const H264_CONTEXT* h264)
++{
++	return h264 ? h264->picture : nullptr;
++}
++
++BOOL h264_context_convert_picture(H264_CONTEXT* h264, BYTE* pDstData, DWORD DstFormat,
++                                  UINT32 nDstStep, const RECTANGLE_16* regionRects,
++                                  UINT32 numRegionRects)
++{
++	if (!h264 || !h264->picture || !pDstData)
++		return FALSE;
++	if (!areRectsValid(h264->log, h264->YUVWidth, h264->YUVHeight, regionRects, numRegionRects) ||
++	    !areRectsValid(h264->log, h264->width, h264->height, regionRects, numRegionRects))
++		return FALSE;
++	return h264_convert_picture(h264, DstFormat, pDstData, nDstStep, regionRects, numRegionRects);
++}
++
+ /* A failure is what remains unless the decode gets to its end */
+ static void h264_last_decode_begin(H264_CONTEXT* h264)
+ {
+@@ -335,7 +379,6 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize,
+                       UINT32 numRegionRects)
+ {
+ 	int status = 0;
+-	const BYTE* pYUVData[3];
+ 
+ 	if (!h264)
+ 		return -1001;
+@@ -361,30 +404,9 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize,
+ 	if (status < 0)
+ 		return status;
+ 
+-	if (h264->yuv444)
+-	{
+-		if (!yuv444_planes_decode(h264, DstFormat, pDstData, nDstStep, regionRects, numRegionRects))
+-			return -1002;
+-		h264->lastDecode.status = FREERDP_DECODE_PICTURE;
+-		return 1;
+-	}
+-
+-	if (h264->nv12)
+-	{
+-		const BYTE* pNV12[2] = { h264->pYUVData[0], h264->pYUVData[1] };
+-		const UINT32 nv12Stride[2] = { h264->iStride[0], h264->iStride[1] };
+-		if (!yuv420_context_decode_nv12(h264->yuv, pNV12, nv12Stride, h264->YUVHeight, DstFormat,
+-		                                pDstData, nDstStep, regionRects, numRegionRects))
+-			return -1002;
+-		h264->lastDecode.status = FREERDP_DECODE_PICTURE;
+-		return 1;
+-	}
+-
+-	pYUVData[0] = h264->pYUVData[0];
+-	pYUVData[1] = h264->pYUVData[1];
+-	pYUVData[2] = h264->pYUVData[2];
+-	if (!yuv420_context_decode(h264->yuv, pYUVData, h264->iStride, h264->YUVHeight, DstFormat,
+-	                           pDstData, nDstStep, regionRects, numRegionRects))
++	/* the caller converts what it needs, see h264_context_get_picture */
++	if (!h264->picture && !h264_convert_picture(h264, DstFormat, pDstData, nDstStep, regionRects,
++	                                            numRegionRects))
+ 		return -1002;
+ 
+ 	h264->lastDecode.status = FREERDP_DECODE_PICTURE;
+@@ -1782,6 +1804,10 @@ BOOL h264_context_set_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option, UIN
+ 			           hevc444 ? "4:4:4" : "4:2:0");
+ 			return FALSE;
+ 		}
++		case H264_CONTEXT_OPTION_HW_PICTURE:
++			/* takes effect with the next h264_context_reset */
++			h264->hwPicture = value != 0;
++			return !h264->Compressor;
+ 		default:
+ 			WLog_Print(h264->log, WLOG_WARN, "Unknown H264_CONTEXT_OPTION[0x%08" PRIx32 "]",
+ 			           option);
+@@ -1810,6 +1836,8 @@ UINT32 h264_context_get_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option)
+ 			return h264->hevc ? 1 : 0;
+ 		case H264_CONTEXT_OPTION_HEVC444:
+ 			return h264->hevc444 ? 1 : 0;
++		case H264_CONTEXT_OPTION_HW_PICTURE:
++			return h264->hwPicture ? 1 : 0;
+ 		default:
+ 			WLog_Print(h264->log, WLOG_WARN, "Unknown H264_CONTEXT_OPTION[0x%08" PRIx32 "]",
+ 			           option);
+diff --git a/libfreerdp/codec/h264.h b/libfreerdp/codec/h264.h
+index d77a90d..c0a50cf 100644
+--- a/libfreerdp/codec/h264.h
++++ b/libfreerdp/codec/h264.h
+@@ -102,6 +102,9 @@ extern "C"
+ 		BOOL nv12;    /**< set by the subsystem: pYUVData holds a 4:2:0 picture as NV12, Y and
+ 		               *   one plane of interleaved U/V pairs (pYUVData[2] unused), instead of
+ 		               *   I420 */
++		BOOL hwPicture; /**< H264_CONTEXT_OPTION_HW_PICTURE */
++		void* picture;  /**< set by the subsystem if hwPicture is: the object of the published
++		                 *   picture. It is kept until the next one is decoded */
+ 		FREERDP_DECODE_RESULT lastDecode;
+ 	};
+ 
+diff --git a/libfreerdp/codec/h264_videotoolbox.m b/libfreerdp/codec/h264_videotoolbox.m
+index 4226b18..a175745 100644
+--- a/libfreerdp/codec/h264_videotoolbox.m
++++ b/libfreerdp/codec/h264_videotoolbox.m
+@@ -318,8 +318,11 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+ 	const BOOL fullRange =
+ 	    CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_FullRangeVideo) ==
+ 	    kCFBooleanTrue;
+-	const OSType pixelFormat = fullRange ? kCVPixelFormatType_420YpCbCr8PlanarFullRange
+-	                                     : kCVPixelFormatType_420YpCbCr8Planar;
++	OSType pixelFormat = fullRange ? kCVPixelFormatType_420YpCbCr8PlanarFullRange
++	                               : kCVPixelFormatType_420YpCbCr8Planar;
++	if (h264->hwPicture)
++		pixelFormat = fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
++		                        : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+ 	if (sys->session && (sys->pixelFormat == pixelFormat) &&
+ 	    VTDecompressionSessionCanAcceptFormatDescription(sys->session, format))
+ 	{
+@@ -332,17 +335,27 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+ 
+ 	videotoolbox_destroy_session(h264);
+ 	CFNumberRef pixel = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixelFormat);
+-	if (!pixel)
++	CFDictionaryRef surface =
++	    CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
++	                       &kCFTypeDictionaryValueCallBacks);
++	if (!pixel || !surface)
+ 	{
++		if (pixel)
++			CFRelease(pixel);
++		if (surface)
++			CFRelease(surface);
+ 		CFRelease(format);
+ 		return FALSE;
+ 	}
+-	const void *keys[] = { kCVPixelBufferPixelFormatTypeKey };
+-	const void *values[] = { pixel };
++	/* the last two let Metal read the pictures */
++	const void *keys[] = { kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferIOSurfacePropertiesKey,
++		                   kCVPixelBufferMetalCompatibilityKey };
++	const void *values[] = { pixel, surface, kCFBooleanTrue };
+ 	CFDictionaryRef attributes =
+-	    CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
++	    CFDictionaryCreate(kCFAllocatorDefault, keys, values, h264->hwPicture ? 3 : 1,
+ 	                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+ 	CFRelease(pixel);
++	CFRelease(surface);
+ 	if (!attributes)
+ 	{
+ 		CFRelease(format);
+@@ -399,32 +412,42 @@ static BOOL videotoolbox_map_image(H264_CONTEXT *h264)
+ 
+ 	const size_t width = CVPixelBufferGetWidth(image);
+ 	const size_t height = CVPixelBufferGetHeight(image);
++	const size_t count = CVPixelBufferGetPlaneCount(image);
+ 	if ((width == 0) || (height == 0) || (width > UINT32_MAX) || (height > UINT32_MAX) ||
+ 	    (CVPixelBufferGetPixelFormatType(image) != sys->pixelFormat) ||
+-	    (CVPixelBufferGetPlaneCount(image) != 3))
++	    (count != (h264->hwPicture ? 2 : 3)))
+ 		return FALSE;
+ 	if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
+ 		return FALSE;
+ 	sys->imageLocked = TRUE;
+-	/* The session decodes to planar 4:2:0 (videotoolbox_ensure_session): the planes are I420
+-	 * and read in place until the next picture */
++	/* The session decodes to planar 4:2:0 (videotoolbox_ensure_session): the planes are I420,
++	 * or NV12 for hwPicture, and read in place until the next picture */
+ 	BYTE *planes[3] = WINPR_C_ARRAY_INIT;
+ 	UINT32 strides[3] = WINPR_C_ARRAY_INIT;
+-	for (size_t x = 0; x < 3; x++)
++	for (size_t x = 0; x < count; x++)
+ 	{
+ 		const size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, x);
+ 		const size_t planeWidth = (x == 0) ? width : (width + 1) / 2;
+ 		const size_t planeHeight = (x == 0) ? height : (height + 1) / 2;
++		const size_t sampleSize = ((x == 1) && (count == 2)) ? 2 : 1;
+ 		BYTE *data = CVPixelBufferGetBaseAddressOfPlane(image, x);
+-		if (!data || (stride < planeWidth) || (stride > UINT32_MAX) ||
++		if (!data || (stride < planeWidth * sampleSize) || (stride > UINT32_MAX) ||
+ 		    (CVPixelBufferGetWidthOfPlane(image, x) < planeWidth) ||
+ 		    (CVPixelBufferGetHeightOfPlane(image, x) < planeHeight))
+ 			return FALSE;
+ 		planes[x] = data;
+ 		strides[x] = (UINT32)stride;
+ 	}
+-	h264_set_decoded_i420(h264, planes, strides, WINPR_ASSERTING_INT_CAST(UINT32, width),
+-	                      WINPR_ASSERTING_INT_CAST(UINT32, height));
++	if (h264->hwPicture)
++	{
++		h264_set_decoded_nv12(h264, planes[0], strides[0], planes[1], strides[1],
++		                      WINPR_ASSERTING_INT_CAST(UINT32, width),
++		                      WINPR_ASSERTING_INT_CAST(UINT32, height));
++		h264->picture = image;
++	}
++	else
++		h264_set_decoded_i420(h264, planes, strides, WINPR_ASSERTING_INT_CAST(UINT32, width),
++		                      WINPR_ASSERTING_INT_CAST(UINT32, height));
+ 	return TRUE;
+ }
+ 
+@@ -446,7 +469,6 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+ 	size_t offset = 0;
+ 	UINT32 ppsId = UINT32_MAX;
+ 	BOOL idr = FALSE;
+-	videotoolbox_release_image(h264);
+ 	if (size == 0)
+ 		return 0;
+ 	while (offset < size)
+@@ -541,10 +563,15 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+ 		free(str2);
+ 		goto fail;
+ 	}
++	/* until here the last picture is still there for h264_context_convert_picture */
++	videotoolbox_release_image(h264);
+ 	sys->image = output.image;
+ 	output.image = nullptr;
+ 	if (!videotoolbox_map_image(h264))
++	{
++		videotoolbox_release_image(h264);
+ 		goto fail;
++	}
+ 	sys->needsIdr = FALSE;
+ 	result = 1;
+ fail:
+@@ -558,7 +585,6 @@ fail:
+ 	{
+ 		/* A skipped/dropped reference picture makes subsequent P pictures unsafe. Keep
+ 		 * cached parameter sets, but require an IDR rather than displaying stale pixels. */
+-		videotoolbox_release_image(h264);
+ 		videotoolbox_destroy_session(h264);
+ 	}
+ 	return result;
+diff --git a/libfreerdp/gdi/gfx.c b/libfreerdp/gdi/gfx.c
+index 6d67529..9360124 100644
+--- a/libfreerdp/gdi/gfx.c
++++ b/libfreerdp/gdi/gfx.c
+@@ -133,6 +133,18 @@ static BOOL gdi_surface_invalidate_rect(gdiGfxSurface* surface, const RECTANGLE_
+ 	return region16_union_rect(region, region, &extents);
+ }
+ 
++WINPR_ATTR_NODISCARD
++static BOOL gdi_surface_invalidate_rects(gdiGfxSurface* surface, const RECTANGLE_16* rects,
++                                         UINT32 count)
++{
++	for (UINT32 x = 0; x < count; x++)
++	{
++		if (!gdi_surface_invalidate_rect(surface, &rects[x]))
++			return FALSE;
++	}
++	return TRUE;
++}
++
+ WINPR_ATTR_NODISCARD
+ static DWORD gfx_align_scanline(DWORD widthInBytes, DWORD alignment)
+ {
+@@ -176,6 +188,9 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
+ 
+ 	WLog_DBG(TAG, "new size: %" PRIu32 "x%" PRIu32, DesktopWidth, DesktopHeight);
+ 
++	if (context->VideoPicture)
++		(void)context->VideoPicture(context, nullptr, 0, 0, nullptr, 0);
++
+ 	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, DesktopWidth))
+ 		goto fail;
+ 	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, DesktopHeight))
+@@ -212,6 +227,7 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
+ 
+ 		memset(surface->data, 0xFF, (size_t)surface->scanline * surface->height);
+ 		region16_clear(&surface->invalidRegion);
++		region16_clear(&surface->pictureRegion);
+ 	}
+ 
+ 	free(pSurfaceIds);
+@@ -345,6 +361,180 @@ fail:
+ 	return rc;
+ }
+ 
++#if defined(WITH_GFX_AV1) || defined(WITH_GFX_H264)
++/* The picture the last command left in the decoder instead of converting it, if any */
++WINPR_ATTR_NODISCARD
++static void* gdi_surface_get_picture(const gdiGfxSurface* surface)
++{
++	WINPR_ASSERT(surface);
++#if defined(WITH_GFX_AV1)
++	if (surface->pictureCodec == RDPGFX_CODECID_AV1)
++		return freerdp_av1_context_get_picture(surface->av1);
++#endif
++#if defined(WITH_GFX_H264)
++	if (surface->pictureCodec == RDPGFX_CODECID_AVC420)
++		return h264_context_get_picture(surface->h264);
++#endif
++	return nullptr;
++}
++
++WINPR_ATTR_NODISCARD
++static BOOL gdi_surface_convert_picture(gdiGfxSurface* surface, const RECTANGLE_16* rects,
++                                        UINT32 count)
++{
++	WINPR_ASSERT(surface);
++
++	BOOL rc = FALSE;
++#if defined(WITH_GFX_AV1)
++	if (surface->pictureCodec == RDPGFX_CODECID_AV1)
++		rc = freerdp_av1_context_convert_picture(surface->av1, surface->data, surface->format,
++		                                         surface->scanline, rects, count);
++#endif
++#if defined(WITH_GFX_H264)
++	if (surface->pictureCodec == RDPGFX_CODECID_AVC420)
++		rc = h264_context_convert_picture(surface->h264, surface->data, surface->format,
++		                                  surface->scanline, rects, count);
++#endif
++	return rc && gdi_surface_invalidate_rects(surface, rects, count);
++}
++#endif
++
++/* Bring the data of a surface up to date where the client draws its last picture
++ * (pcRdpgfxVideoPicture), before anything else uses the data. The last picture contains all of
++ * pictureRegion: only pictures of one decoder were drawn since the region was empty, and each one
++ * builds on the one before. */
++static void gdi_surface_settle(RdpgfxClientContext* context, gdiGfxSurface* surface)
++{
++	WINPR_ASSERT(context);
++	WINPR_ASSERT(surface);
++
++#if defined(WITH_GFX_AV1) || defined(WITH_GFX_H264)
++	UINT32 count = 0;
++	const RECTANGLE_16* rects = region16_rects(&surface->pictureRegion, &count);
++	if (count == 0)
++		return;
++
++	if (!gdi_surface_convert_picture(surface, rects, count))
++		WLog_WARN(TAG, "failed to convert the last picture of surface %" PRIu16,
++		          surface->surfaceId);
++	region16_clear(&surface->pictureRegion);
++	if (context->VideoPicture)
++		(void)context->VideoPicture(context, nullptr, 0, 0, nullptr, 0);
++#endif
++}
++
++/* Settle a surface before its place on the output changes, and update the output. */
++WINPR_ATTR_NODISCARD
++static UINT gdi_surface_release_output(RdpgfxClientContext* context, gdiGfxSurface* surface)
++{
++	WINPR_ASSERT(context);
++	WINPR_ASSERT(surface);
++
++	if (region16_is_empty(&surface->pictureRegion))
++		return CHANNEL_RC_OK;
++
++	gdi_surface_settle(context, surface);
++	if (!surface->outputMapped)
++		return CHANNEL_RC_OK;
++	return gdi_OutputUpdate((rdpGdi*)context->custom, surface);
++}
++
++WINPR_ATTR_NODISCARD
++static UINT gdi_release_output(RdpgfxClientContext* context, const gdiGfxSurface* except)
++{
++	UINT16 count = 0;
++	UINT16* pSurfaceIds = nullptr;
++
++	WINPR_ASSERT(context);
++	WINPR_ASSERT(context->GetSurfaceIds);
++	UINT status = context->GetSurfaceIds(context, &pSurfaceIds, &count);
++
++	for (UINT32 index = 0; (status == CHANNEL_RC_OK) && (index < count); index++)
++	{
++		WINPR_ASSERT(context->GetSurfaceData);
++		gdiGfxSurface* surface =
++		    (gdiGfxSurface*)context->GetSurfaceData(context, pSurfaceIds[index]);
++		if (surface && (surface != except))
++			status = gdi_surface_release_output(context, surface);
++	}
++	free(pSurfaceIds);
++	return status;
++}
++
++#if defined(WITH_GFX_AV1) || defined(WITH_GFX_H264)
++/* Let the client draw the picture just decoded. Only one surface at a time, and only where the
++ * surface is shown as it is. */
++WINPR_ATTR_NODISCARD
++static BOOL gdi_surface_show_picture(RdpgfxClientContext* context, gdiGfxSurface* surface,
++                                     void* picture, const RDPGFX_H264_METABLOCK* meta)
++{
++	WINPR_ASSERT(context);
++	WINPR_ASSERT(surface);
++	WINPR_ASSERT(meta);
++
++	if (!context->VideoPicture || !surface->outputMapped ||
++	    (surface->outputTargetWidth != surface->mappedWidth) ||
++	    (surface->outputTargetHeight != surface->mappedHeight))
++		return FALSE;
++
++	if (gdi_release_output(context, surface) != CHANNEL_RC_OK)
++		return FALSE;
++
++	for (UINT32 x = 0; x < meta->numRegionRects; x++)
++	{
++		if (!region16_union_rect(&surface->pictureRegion, &surface->pictureRegion,
++		                         &meta->regionRects[x]) ||
++		    (region16_n_rects(&surface->pictureRegion) > GDI_GFX_MAX_INVALID_RECTS))
++			return FALSE;
++	}
++	return context->VideoPicture(context, picture, surface->outputOriginX, surface->outputOriginY,
++	                             meta->regionRects, meta->numRegionRects);
++}
++
++/* A command was decoded: update the output, or have the client draw the picture if the decoder did
++ * not convert it to the data of the surface. */
++WINPR_ATTR_NODISCARD
++static BOOL gdi_surface_picture_update(RdpgfxClientContext* context, gdiGfxSurface* surface,
++                                       const FREERDP_DECODE_RESULT* result,
++                                       const RDPGFX_H264_METABLOCK* meta)
++{
++	WINPR_ASSERT(result);
++	WINPR_ASSERT(meta);
++
++	if (result->status != FREERDP_DECODE_PICTURE)
++		return TRUE;
++
++	void* picture = gdi_surface_get_picture(surface);
++	const BOOL pending = !region16_is_empty(&surface->pictureRegion);
++	if (!picture)
++	{
++		if (pending)
++		{
++			/* A software decoder took over from VideoToolbox. It converts whole pictures, so the
++			 * data is up to date again. */
++			UINT32 count = 0;
++			const RECTANGLE_16* rects = region16_rects(&surface->pictureRegion, &count);
++			if (!gdi_surface_invalidate_rects(surface, rects, count))
++				return FALSE;
++			region16_clear(&surface->pictureRegion);
++			if (context->VideoPicture)
++				(void)context->VideoPicture(context, nullptr, 0, 0, nullptr, 0);
++		}
++		return gdi_surface_invalidate_rects(surface, meta->regionRects, meta->numRegionRects);
++	}
++
++	if (gdi_surface_show_picture(context, surface, picture, meta))
++		return TRUE;
++
++	if (!pending) /* nothing but this picture, do not convert it twice */
++		region16_clear(&surface->pictureRegion);
++	gdi_surface_settle(context, surface);
++	if (!gdi_surface_convert_picture(surface, meta->regionRects, meta->numRegionRects))
++		WLog_WARN(TAG, "failed to convert the picture, ignoring update.");
++	return TRUE;
++}
++#endif
++
+ WINPR_ATTR_NODISCARD
+ static UINT gdi_WindowUpdate(RdpgfxClientContext* context, gdiGfxSurface* surface)
+ {
+@@ -554,6 +744,10 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+ 			return ERROR_NOT_ENOUGH_MEMORY;
+ 		}
+ 
++		if (!freerdp_av1_context_set_option(surface->av1, FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE,
++		                                    context->VideoPicture ? 1 : 0))
++			return ERROR_INTERNAL_ERROR;
++
+ 		if (!freerdp_av1_context_reset(surface->av1, surface->width, surface->height))
+ 			return ERROR_INTERNAL_ERROR;
+ 	}
+@@ -570,6 +764,7 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+ 		return ERROR_INTERNAL_ERROR;
+ 
+ 	meta = &(bs->meta);
++	surface->pictureCodec = cmd->codecId;
+ 	const UINT64 startNS = winpr_GetTickCount64NS();
+ 	rc = freerdp_av1_decompress(surface->av1, bs->data, bs->length, surface->data, surface->format,
+ 	                            surface->scanline, surface->width, surface->height,
+@@ -583,11 +778,10 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+ 		return CHANNEL_RC_OK;
+ 	}
+ 
+-	for (UINT32 i = 0; i < meta->numRegionRects; i++)
+-	{
+-		if (!gdi_surface_invalidate_rect(surface, &(meta->regionRects[i])))
+-			goto fail;
+-	}
++	FREERDP_DECODE_RESULT result = WINPR_C_ARRAY_INIT;
++	if (!freerdp_av1_context_get_last_decode(surface->av1, &result) ||
++	    !gdi_surface_picture_update(context, surface, &result, meta))
++		goto fail;
+ 
+ 	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
+ 	                      meta->numRegionRects, meta->regionRects);
+@@ -904,6 +1098,10 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+ 		        freerdp_settings_get_bool(gdi->context->settings, FreeRDP_SoftwareGdi) ? 0 : 1))
+ 			return ERROR_INTERNAL_ERROR;
+ 
++		if (!h264_context_set_option(surface->h264, H264_CONTEXT_OPTION_HW_PICTURE,
++		                             context->VideoPicture ? 1 : 0))
++			return ERROR_INTERNAL_ERROR;
++
+ 		if (!h264_context_reset(surface->h264, surface->width, surface->height))
+ 			return ERROR_INTERNAL_ERROR;
+ 	}
+@@ -920,6 +1118,7 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+ 		return ERROR_INTERNAL_ERROR;
+ 
+ 	meta = &(bs->meta);
++	surface->pictureCodec = cmd->codecId;
+ 	const UINT64 startNS = winpr_GetTickCount64NS();
+ 	rc = avc420_decompress(surface->h264, bs->data, bs->length, surface->data, surface->format,
+ 	                       surface->scanline, surface->width, surface->height, meta->regionRects,
+@@ -933,11 +1132,10 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+ 		return CHANNEL_RC_OK;
+ 	}
+ 
+-	for (UINT32 i = 0; i < meta->numRegionRects; i++)
+-	{
+-		if (!gdi_surface_invalidate_rect(surface, &(meta->regionRects[i])))
+-			goto fail;
+-	}
++	FREERDP_DECODE_RESULT result = WINPR_C_ARRAY_INIT;
++	if (!h264_context_get_last_decode(surface->h264, &result) ||
++	    !gdi_surface_picture_update(context, surface, &result, meta))
++		goto fail;
+ 
+ 	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
+ 	                      meta->numRegionRects, meta->regionRects);
+@@ -1489,6 +1687,12 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
+ 	dump_cmd(cmd, gdi->frameId);
+ #endif
+ 
++	WINPR_ASSERT(context->GetSurfaceData);
++	gdiGfxSurface* surface =
++	    (gdiGfxSurface*)context->GetSurfaceData(context, (UINT16)MIN(UINT16_MAX, cmd->surfaceId));
++	if (surface && (surface->pictureCodec != cmd->codecId))
++		gdi_surface_settle(context, surface);
++
+ 	switch (codecId)
+ 	{
+ 		case RDPGFX_CODECID_UNCOMPRESSED:
+@@ -1671,6 +1875,7 @@ static UINT gdi_CreateSurface(RdpgfxClientContext* context,
+ 	for (UINT64 y = 0; y < surface->height; y++)
+ 		memset(&surface->data[surface->scanline * y], 0xFF, surface->scanline);
+ 	region16_init(&surface->invalidRegion);
++	region16_init(&surface->pictureRegion);
+ 
+ 	WINPR_ASSERT(context->SetSurfaceData);
+ 	rc = context->SetSurfaceData(context, surface->surfaceId, (void*)surface);
+@@ -1703,6 +1908,10 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
+ 			rc = IFCALLRESULT(CHANNEL_RC_OK, context->UnmapWindowForSurface, context,
+ 			                  surface->windowId);
+ 
++		res = gdi_surface_release_output(context, surface);
++		if (res)
++			rc = res;
++
+ #ifdef WITH_GFX_H264
+ 		h264_context_free(surface->h264);
+ #if defined(WITH_GFX_AZURE)
+@@ -1716,6 +1925,7 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
+ 		freerdp_av2_context_free(surface->av2);
+ #endif
+ 		region16_uninit(&surface->invalidRegion);
++		region16_uninit(&surface->pictureRegion);
+ 		codecs = surface->codecs;
+ 		winpr_aligned_free(surface->data);
+ 		free(surface);
+@@ -1778,6 +1988,8 @@ static UINT gdi_SolidFill(RdpgfxClientContext* context, const RDPGFX_SOLID_FILL_
+ 	if (!surface)
+ 		goto fail;
+ 
++	gdi_surface_settle(context, surface);
++
+ 	{
+ 		const BYTE b = solidFill->fillPixel.B;
+ 		const BYTE g = solidFill->fillPixel.G;
+@@ -1854,6 +2066,9 @@ static UINT gdi_SurfaceToSurface(RdpgfxClientContext* context,
+ 	if (!surfaceSrc || !surfaceDst)
+ 		goto fail;
+ 
++	gdi_surface_settle(context, surfaceSrc);
++	gdi_surface_settle(context, surfaceDst);
++
+ 	if (!is_rect_valid(rectSrc, surfaceSrc->width, surfaceSrc->height))
+ 		goto fail;
+ 
+@@ -1956,6 +2171,8 @@ static UINT gdi_SurfaceToCache(RdpgfxClientContext* context,
+ 	if (!surface)
+ 		goto fail;
+ 
++	gdi_surface_settle(context, surface);
++
+ 	if (!is_rect_valid(rect, surface->width, surface->height))
+ 		goto fail;
+ 
+@@ -1988,7 +2205,11 @@ fail:
+ 	if (rc != CHANNEL_RC_OK)
+ 		gdi_GfxCacheEntryFree(cacheEntry);
+ 	LeaveCriticalSection(&context->mux);
+-	return rc;
++	if (rc != CHANNEL_RC_OK)
++		return rc;
++
++	/* the output takes over what the client drew from a picture */
++	return gdi_interFrameUpdate((rdpGdi*)context->custom, context);
+ }
+ 
+ /**
+@@ -2017,6 +2238,8 @@ static UINT gdi_CacheToSurface(RdpgfxClientContext* context,
+ 	if (!surface || !cacheEntry)
+ 		goto fail;
+ 
++	gdi_surface_settle(context, surface);
++
+ 	for (UINT16 index = 0; index < cacheToSurface->destPtsCount; index++)
+ 	{
+ 		const RDPGFX_POINT16* destPt = &cacheToSurface->destPts[index];
+@@ -2229,6 +2452,10 @@ static UINT gdi_MapSurfaceToOutput(RdpgfxClientContext* context,
+ 		goto fail;
+ 	}
+ 
++	rc = gdi_release_output(context, nullptr);
++	if (rc != CHANNEL_RC_OK)
++		goto fail;
++
+ 	surface->outputMapped = TRUE;
+ 	surface->outputOriginX = surfaceToOutput->outputOriginX;
+ 	surface->outputOriginY = surfaceToOutput->outputOriginY;
+@@ -2262,6 +2489,10 @@ gdi_MapSurfaceToScaledOutput(RdpgfxClientContext* context,
+ 		goto fail;
+ 	}
+ 
++	rc = gdi_release_output(context, nullptr);
++	if (rc != CHANNEL_RC_OK)
++		goto fail;
++
+ 	surface->outputMapped = TRUE;
+ 	surface->outputOriginX = surfaceToOutput->outputOriginX;
+ 	surface->outputOriginY = surfaceToOutput->outputOriginY;

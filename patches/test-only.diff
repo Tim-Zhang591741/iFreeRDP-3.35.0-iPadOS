@@ -1,0 +1,555 @@
+diff --git a/channels/rdpgfx/client/rdpgfx_main.c b/channels/rdpgfx/client/rdpgfx_main.c
+index 781b364..0c0f391 100644
+--- a/channels/rdpgfx/client/rdpgfx_main.c
++++ b/channels/rdpgfx/client/rdpgfx_main.c
+@@ -736,9 +736,10 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
+ 				return FALSE;
+ 			capsSet->version = RDPGFX_CAPVERSION_FRDP_1;
+ 			capsSet->length = 0x4;
++			capsSet->flags = caps10Flags;
+ 
+ 			if (freerdp_codec_supported(context, FREERDP_CODEC_AV1_I444, FALSE))
+-				capsSet->flags = caps10Flags | RDPGFX_CAPS_FLAG_AV1_I444_SUPPORTED;
++				capsSet->flags |= RDPGFX_CAPS_FLAG_AV1_I444_SUPPORTED;
+ 			else
+ 				capsSet->flags |= RDPGFX_CAPS_FLAG_AV1_I444_DISABLED;
+ 
+diff --git a/client/iOS/CMakeLists.txt b/client/iOS/CMakeLists.txt
+index 0622e24..cd691ee 100644
+--- a/client/iOS/CMakeLists.txt
++++ b/client/iOS/CMakeLists.txt
+@@ -343,7 +343,7 @@ set_target_properties(
+              MACOSX_BUNDLE_BUNDLE_NAME ${PROJECT_NAME}
+              MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+              MACOSX_BUNDLE_COPYRIGHT "Copyright 2013-${VERSION_YEAR}. All Rights Reserved."
+-             MACOSX_BUNDLE_GUI_IDENTIFIER "com.freerdp.ifreerdp"
++             MACOSX_BUNDLE_GUI_IDENTIFIER "com.freerdp.ifreerdp.upstreamtest"
+              MACOSX_BUNDLE_ICON_FILE "FreeRDP_OSX.icns"
+              MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/iFreeRDP.plist.in
+              MACOSX_BUNDLE_INFO_STRING "iFreeRDP"
+diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
+index 4cb3426..e1f0d7d 100644
+--- a/client/iOS/Controllers/RDPSessionViewController.m
++++ b/client/iOS/Controllers/RDPSessionViewController.m
+@@ -578,7 +578,7 @@
+ 
+ 	// set session view to its native (remote) size and update content size
+ 	[_session_scrollview setZoomScale:1.0];
+-	[_session_view setFrame:view_rect];
++	[_session_view setBounds:view_rect];
+ 	[_session_scrollview setContentSize:view_rect.size];
+ 	_has_cursor_view_position = NO;
+ 	_has_user_moved_cursor = NO;
+@@ -1406,13 +1406,12 @@
+ 	    sessionFrame.size.width <= 0.0f || sessionFrame.size.height <= 0.0f)
+ 		return;
+ 
+-	sessionFrame.origin.x = MAX((viewportSize.width - sessionFrame.size.width) * 0.5f, 0.0f);
+-	sessionFrame.origin.y = MAX((viewportSize.height - sessionFrame.size.height) * 0.5f, 0.0f);
+-	[_session_view setFrame:sessionFrame];
+-
+-	[_session_scrollview
+-	    setContentSize:CGSizeMake(MAX(viewportSize.width, sessionFrame.size.width),
+-	                              MAX(viewportSize.height, sessionFrame.size.height))];
++	// Only move the view: setting the frame of a zoomed view can change its bounds, which have to
++	// stay at the size of the remote desktop.
++	const CGFloat width = MAX(viewportSize.width, sessionFrame.size.width);
++	const CGFloat height = MAX(viewportSize.height, sessionFrame.size.height);
++	[_session_view setCenter:CGPointMake(width * 0.5f, height * 0.5f)];
++	[_session_scrollview setContentSize:CGSizeMake(width, height)];
+ }
+ 
+ - (void)setKeyboardOverlap:(CGFloat)overlap
+diff --git a/client/iOS/FreeRDP/ios_freerdp.m b/client/iOS/FreeRDP/ios_freerdp.m
+index 8da96f8..830e2f5 100644
+--- a/client/iOS/FreeRDP/ios_freerdp.m
++++ b/client/iOS/FreeRDP/ios_freerdp.m
+@@ -42,6 +42,17 @@ typedef struct
+ 
+ #pragma mark Connection helpers
+ 
++static pcRdpgfxDecodeResult test_decode_result;
++static void ios_test_decode_result(RdpgfxClientContext *gfx, UINT16 codec,
++                                   const FREERDP_DECODE_RESULT *result, UINT64 ns)
++{
++	rdpGdi *gdi = (rdpGdi *)gfx->custom;
++	if (gdi)
++		[MFI_FROM_INSTANCE(gdi->context->instance)->session setTestCodec:codec];
++	if (test_decode_result)
++		test_decode_result(gfx, codec, result, ns);
++}
++
+ /* Hand decoded pictures to the view, see pcRdpgfxVideoPicture */
+ static BOOL ios_video_picture(RdpgfxClientContext *gfx, void *picture, UINT32 originX,
+                               UINT32 originY, const RECTANGLE_16 *rects, UINT32 numRects)
+@@ -86,7 +97,12 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
+ 		{
+ 			RdpgfxClientContext *gfx = (RdpgfxClientContext *)e->pInterface;
+ 			if (gdi_graphics_pipeline_init(afc->_p.gdi, gfx))
++			{
+ 				gfx->VideoPicture = ios_video_picture;
++				if (gfx->DecodeResult != ios_test_decode_result)
++					test_decode_result = gfx->DecodeResult;
++				gfx->DecodeResult = ios_test_decode_result;
++			}
+ 			else
+ 				WLog_ERR(TAG, "gdi_graphics_pipeline_init failed");
+ 		}
+diff --git a/client/iOS/Models/RDPSession.h b/client/iOS/Models/RDPSession.h
+index 13921d5..480cde9 100644
+--- a/client/iOS/Models/RDPSession.h
++++ b/client/iOS/Models/RDPSession.h
+@@ -104,6 +104,9 @@ void RDPSessionPictureRelease(RDPSessionPicture *picture);
+ 
+ // whether the view can draw decoded pictures, otherwise they go to the bitmap context
+ @property(assign) BOOL viewDrawsPictures;
++@property(assign) unsigned testDirect;
++@property(assign) unsigned testConverted;
++@property(assign) unsigned testCodec;
+ 
+ // initialize a new session with the given bookmark
+ - (id)initWithBookmark:(ComputerBookmark *)bookmark;
+diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
+index 3dbb6a6..07343cf 100644
+--- a/client/iOS/Models/RDPSession.m
++++ b/client/iOS/Models/RDPSession.m
+@@ -182,11 +182,11 @@ static void freeArguments(int argc, char **argv)
+ 			goto out_free;
+ 
+ 	if ([_params boolForKey:@"perf_gfx" with3GEnabled:connected_via_3g])
+-		if (!addArgument(&argc, &argv, "/gfx"))
++		if (!addArgument(&argc, &argv, "/gfx:AV1:i420"))
+ 			goto out_free;
+ 
+ 	if ([_params boolForKey:@"perf_h264" with3GEnabled:connected_via_3g])
+-		if (!addArgument(&argc, &argv, "/gfx:AVC444"))
++		if (!addArgument(&argc, &argv, "/gfx:AVC420,AV1:off"))
+ 			goto out_free;
+ 
+ 	if (![_params boolForKey:@"perf_remotefx" with3GEnabled:connected_via_3g] &&
+@@ -462,7 +462,11 @@ out_free:
+ 	if (![self viewDrawsPictures] || !CVPixelBufferGetIOSurface(picture) ||
+ 	    ((format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) &&
+ 	     (format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)))
++	{
++		[self setTestConverted:[self testConverted] + 1];
+ 		return NO;
++	}
++	[self setTestDirect:[self testDirect] + 1];
+ 
+ 	BOOL shown = YES;
+ 	[_picture_lock lock];
+diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
+index 30a6a03..59c1b76 100644
+--- a/client/iOS/Views/RDPSessionView.m
++++ b/client/iOS/Views/RDPSessionView.m
+@@ -15,6 +15,9 @@
+ #include <winpr/wtypes.h>
+ #include <freerdp/locale/keyboard.h>
+ 
++#include <sys/resource.h>
++#include <freerdp/channels/rdpgfx.h>
++
+ #import <CoreVideo/CoreVideo.h>
+ #import <Metal/Metal.h>
+ #import <QuartzCore/CAMetalLayer.h>
+@@ -44,7 +47,13 @@
+ 	CGRect _pendingDirtyRect;
+ 	BOOL _hasPendingDirtyRect;
+ 	BOOL _hasPendingPicture;
+-	CGSize _drawableSize;
++	UILabel *_testLabel;
++	NSTimer *_testTimer;
++	int _testSeconds;
++	unsigned _testLast;
++	double _testLastCPU;
++	double _testCPU[2];
++	unsigned _testFrames[2];
+ 	UIImageView *_cursorImageView;
+ 	CGPoint _cursorPosition;
+ 	CGPoint _cursorHotspot;
+@@ -111,7 +120,6 @@
+ 	_pendingDirtyRect = CGRectNull;
+ 	_hasPendingDirtyRect = NO;
+ 	_hasPendingPicture = NO;
+-	_drawableSize = CGSizeZero;
+ 	_cursorPosition = CGPointZero;
+ 	_cursorHotspot = CGPointZero;
+ 	_downKeys = [[NSMutableSet alloc] init];
+@@ -122,9 +130,59 @@
+ 	[[_cursorImageView layer] setMinificationFilter:kCAFilterNearest];
+ 	[_cursorImageView setHidden:YES];
+ 	[self addSubview:_cursorImageView];
++	_testLabel = [[UILabel alloc] initWithFrame:CGRectMake(40, 80, 10, 10)];
++	[_testLabel setFont:[UIFont monospacedDigitSystemFontOfSize:32 weight:UIFontWeightRegular]];
++	[_testLabel setTextColor:[UIColor whiteColor]];
++	[_testLabel setBackgroundColor:[UIColor colorWithWhite:0.0 alpha:0.7]];
++	[_testLabel setUserInteractionEnabled:NO];
++	[self addSubview:_testLabel];
++	__block RDPSessionView *view = self; // not retained
++	_testTimer = [[NSTimer scheduledTimerWithTimeInterval:1.0
++	                                              repeats:YES
++	                                                block:^(NSTimer *timer) {
++	                                                    [view testTick];
++	                                                }] retain];
+ 	[self configureMetal];
+ }
+ 
++// Test only: switch every 10 s between drawing pictures and converting them, and show the CPU time
++// of the app per picture for both
++- (void)testTick
++{
++	struct rusage usage;
++	if (!_session || !_picturePipelineState || (getrusage(RUSAGE_SELF, &usage) != 0))
++		return;
++	const double cpu = (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1e3 +
++	                   (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e3;
++	const unsigned frames = [_session testDirect] + [_session testConverted];
++	const unsigned count = frames - _testLast;
++	const int mode = [_session viewDrawsPictures] ? 0 : 1;
++	// leave out the second of the switch and when little moves
++	if ((_testSeconds % 10 != 0) && (count >= 20) && (count < 1000))
++	{
++		_testCPU[mode] += cpu - _testLastCPU;
++		_testFrames[mode] += count;
++	}
++	_testLast = frames;
++	_testLastCPU = cpu;
++	if (++_testSeconds % 10 == 0)
++		[_session setViewDrawsPictures:mode == 1];
++	const unsigned codec = [_session testCodec];
++	[_testLabel
++	    setText:[NSString
++	                stringWithFormat:
++	                    @" %s  now: %@  direct %u: %.2f ms  converted %u: %.2f ms ",
++	                    codec == RDPGFX_CODECID_AV1      ? "AV1"
++	                    : codec == RDPGFX_CODECID_AVC420 ? "H.264"
++	                                                     : "other",
++	                    [_session viewDrawsPictures] ? @"direct" : @"converted",
++	                    [_session testDirect], _testFrames[0] ? _testCPU[0] / _testFrames[0] : 0.0,
++	                    [_session testConverted],
++	                    _testFrames[1] ? _testCPU[1] / _testFrames[1] : 0.0]];
++	[_testLabel sizeToFit];
++	[self bringSubviewToFront:_testLabel];
++}
++
+ - (void)updateRemoteCursorFrame
+ {
+ 	UIImage *image = [_cursorImageView image];
+@@ -357,23 +415,6 @@
+ 	[self scheduleRender];
+ }
+ 
+-- (void)layoutSubviews
+-{
+-	[super layoutSubviews];
+-	CAMetalLayer *metalLayer = (CAMetalLayer *)[self layer];
+-	CGSize size = [self bounds].size;
+-	CGSize drawableSize = CGSizeMake(MAX(1.0, size.width), MAX(1.0, size.height));
+-	if (CGSizeEqualToSize(drawableSize, _drawableSize))
+-		return;
+-
+-	_drawableSize = drawableSize;
+-	[metalLayer setDrawableSize:drawableSize];
+-
+-	if (_desktopTexture)
+-		[self setNeedsDisplayInRemoteRect:CGRectMake(0, 0, [_desktopTexture width],
+-		                                             [_desktopTexture height])];
+-}
+-
+ // Draw parts of a decoded picture to the desktop texture, straight from the decoder's memory.
+ - (BOOL)encodePicture:(const RDPSessionPicture *)picture
+         commandBuffer:(id<MTLCommandBuffer>)commandBuffer
+@@ -460,7 +501,13 @@
+ 		return;
+ 	}
+ 
+-	id<CAMetalDrawable> drawable = [(CAMetalLayer *)[self layer] nextDrawable];
++	// One pixel for each pixel of the desktop, whatever size the view has. The layer scales it.
++	CAMetalLayer *metalLayer = (CAMetalLayer *)[self layer];
++	const CGSize desktopSize = CGSizeMake([_desktopTexture width], [_desktopTexture height]);
++	if (!CGSizeEqualToSize([metalLayer drawableSize], desktopSize))
++		[metalLayer setDrawableSize:desktopSize];
++
++	id<CAMetalDrawable> drawable = [metalLayer nextDrawable];
+ 	id<MTLCommandBuffer> commandBuffer = drawable ? [_commandQueue commandBuffer] : nil;
+ 	if (!commandBuffer)
+ 	{
+@@ -721,6 +768,9 @@ static BOOL IsModifierHIDUsage(UIKeyboardHIDUsage usage)
+ 
+ - (void)dealloc
+ {
++	[_testTimer invalidate];
++	[_testTimer release];
++	[_testLabel release];
+ 	[self stopRepeat];
+ 	[_downKeys release];
+ 	[_displayLinkTarget clearView];
+diff --git a/client/iOS/cmake/ExternalDav1d.cmake b/client/iOS/cmake/ExternalDav1d.cmake
+new file mode 100644
+index 0000000..439240a
+--- /dev/null
++++ b/client/iOS/cmake/ExternalDav1d.cmake
+@@ -0,0 +1,12 @@
++include(ExternalProject)
++
++ExternalProject_Add(
++  dav1d
++  GIT_REPOSITORY https://github.com/videolan/dav1d
++  GIT_TAG 6c7bee685677fd997a431302be4fea8ea4017606 # 1.5.5
++  UPDATE_COMMAND ""
++  CONFIGURE_COMMAND ""
++  BUILD_COMMAND ${CMAKE_CURRENT_LIST_DIR}/build-dav1d.sh <SOURCE_DIR> ${DEPS_INSTALL_DIR} ${CMAKE_INSTALL_LIBDIR}
++                ${DEPLOYMENT_TARGET}
++  INSTALL_COMMAND ""
++)
+diff --git a/client/iOS/cmake/ExternalDeps.cmake b/client/iOS/cmake/ExternalDeps.cmake
+index f9d8722..dbcb6ba 100644
+--- a/client/iOS/cmake/ExternalDeps.cmake
++++ b/client/iOS/cmake/ExternalDeps.cmake
+@@ -7,7 +7,7 @@ list(APPEND CMAKE_PREFIX_PATH ${DEPS_INSTALL_DIR})
+ 
+ option(WITH_OPENSSL "Build and enable OpenSSL" ON)
+ option(WITH_FFMPEG "Build and enable FFmpeg codec support" ON)
+-option(WITH_OPENH264 "Build and enable OpenH264 codec support" ON)
++option(WITH_OPENH264 "Build and enable OpenH264 codec support" OFF)
+ option(WITH_CJSON "Build cJSON for Azure AD (AAD) support" ON)
+ option(WITH_OPUS "Build Opus audio codec" ON)
+ option(WITH_PNG "Build libpng image support" ON)
+@@ -72,6 +72,16 @@ if(DEFINED CMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY)
+        -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY:STRING=${CMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY}
+   )
+ endif()
++if(DEFINED CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED)
++  list(APPEND IOS_CMAKE_ARGS
++       -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED:STRING=${CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED}
++  )
++endif()
++if(DEFINED CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED)
++  list(APPEND IOS_CMAKE_ARGS
++       -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED:STRING=${CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED}
++  )
++endif()
+ 
+ set(IOS_NATIVE_DEPS "")
+ 
+@@ -121,4 +131,7 @@ if(WITH_URIPARSER)
+   list(APPEND IOS_NATIVE_DEPS uriparser)
+ endif()
+ 
++include(ExternalDav1d)
++list(APPEND IOS_NATIVE_DEPS dav1d)
++
+ include(ExternalFreeRDP)
+diff --git a/client/iOS/cmake/ExternalFFmpeg.cmake b/client/iOS/cmake/ExternalFFmpeg.cmake
+index b6dd1ea..2c559d4 100644
+--- a/client/iOS/cmake/ExternalFFmpeg.cmake
++++ b/client/iOS/cmake/ExternalFFmpeg.cmake
+@@ -1,6 +1,12 @@
+ include(ExternalProject)
++include(ProcessorCount)
+ include(DepVersions)
+ 
++ProcessorCount(_ff_jobs)
++if(NOT _ff_jobs OR _ff_jobs LESS 1)
++  set(_ff_jobs 4)
++endif()
++
+ set(_ff_arch "arm64")
+ 
+ if(PLATFORM MATCHES "SIMULATOR")
+@@ -18,8 +24,26 @@ endif()
+ execute_process(
+   COMMAND xcrun --sdk ${_ff_sdk} --show-sdk-path OUTPUT_VARIABLE _ff_sysroot OUTPUT_STRIP_TRAILING_WHITESPACE
+ )
++execute_process(
++  COMMAND xcrun --sdk ${_ff_sdk} --find clang OUTPUT_VARIABLE _ff_clang OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++if(NOT _ff_clang)
++  set(_ff_clang "clang")
++endif()
++
++execute_process(
++  COMMAND xcrun --sdk macosx --show-sdk-path OUTPUT_VARIABLE _ff_host_sysroot OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++execute_process(
++  COMMAND xcrun --sdk macosx --find clang OUTPUT_VARIABLE _ff_host_clang OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++if(NOT _ff_host_clang)
++  set(_ff_host_clang "clang")
++endif()
+ 
+ set(_ff_flags "-arch ${_ff_arch} ${_ff_min} -isysroot ${_ff_sysroot} ${_ff_triple}")
++set(_ff_host_flags "-isysroot ${_ff_host_sysroot}")
++set(_ff_env --unset=SDKROOT --unset=IPHONEOS_DEPLOYMENT_TARGET --unset=MACOSX_DEPLOYMENT_TARGET)
+ 
+ if(BUILD_SHARED_LIBS)
+   set(EXTRA_ARGS --disable-static --enable-shared)
+@@ -36,13 +60,16 @@ ExternalProject_Add(
+   URL https://github.com/FFmpeg/FFmpeg/archive/refs/tags/${FFMPEG_VERSION}.tar.gz
+   URL_HASH ${FFMPEG_HASH}
+   CONFIGURE_COMMAND
++    ${CMAKE_COMMAND} -E env ${_ff_env}
+     <SOURCE_DIR>/configure --prefix=${DEPS_INSTALL_DIR} --enable-cross-compile --target-os=darwin --arch=${_ff_arch}
+-    --cc=clang --sysroot=${_ff_sysroot} "--extra-cflags=${_ff_flags}" "--extra-ldflags=${_ff_flags}" --disable-gpl
+-    ${EXTRA_ARGS} --enable-pic --disable-x86asm --disable-programs --disable-doc --disable-debug --disable-network
+-    --disable-autodetect --disable-everything --disable-avdevice --disable-avformat --disable-avfilter --enable-swscale
+-    --enable-swresample --enable-avcodec --enable-avutil --enable-decoder=h264 --enable-parser=h264
+-    --enable-decoder=hevc --enable-parser=hevc --enable-videotoolbox --enable-hwaccel=h264_videotoolbox
+-    --enable-hwaccel=hevc_videotoolbox --libdir=${DEPS_INSTALL_DIR}/${CMAKE_INSTALL_LIBDIR}
+-  BUILD_COMMAND make -j
+-  INSTALL_COMMAND make -j install
++    --cc=${_ff_clang} --as=${_ff_clang} --sysroot=${_ff_sysroot} "--extra-cflags=${_ff_flags}"
++    "--extra-ldflags=${_ff_flags}" --host-cc=${_ff_host_clang} "--host-cflags=${_ff_host_flags}"
++    "--host-ldflags=${_ff_host_flags}" --disable-gpl ${EXTRA_ARGS} --enable-pic --disable-x86asm --disable-programs
++    --disable-doc --disable-debug --disable-network --disable-autodetect --disable-everything --disable-avdevice
++    --disable-avformat --disable-avfilter --enable-swscale --enable-swresample --enable-avcodec --enable-avutil
++    --enable-decoder=h264 --enable-parser=h264 --enable-decoder=hevc --enable-parser=hevc --enable-videotoolbox
++    --enable-hwaccel=h264_videotoolbox --enable-hwaccel=hevc_videotoolbox
++    --libdir=${DEPS_INSTALL_DIR}/${CMAKE_INSTALL_LIBDIR}
++  BUILD_COMMAND ${CMAKE_COMMAND} -E env ${_ff_env} make -j${_ff_jobs}
++  INSTALL_COMMAND ${CMAKE_COMMAND} -E env ${_ff_env} make install
+ )
+diff --git a/client/iOS/cmake/ExternalFreeRDP.cmake b/client/iOS/cmake/ExternalFreeRDP.cmake
+index 5691e12..672ab8b 100644
+--- a/client/iOS/cmake/ExternalFreeRDP.cmake
++++ b/client/iOS/cmake/ExternalFreeRDP.cmake
+@@ -18,6 +18,8 @@ set(FREERDP_EXTRA_CMAKE_ARGS
+     -DWITHOUT_WINPR_3x_DEPRECATED:BOOL=ON
+     -DWITHOUT_FREERDP_3x_DEPRECATED:BOOL=ON
+     -DWITH_CLIENT:BOOL=OFF
++    -DWITH_GFX_AV1:BOOL=ON
++    -DWITH_DAV1D:BOOL=ON
+     -DWITH_CLIENT_SDL:BOOL=OFF
+     -DWITH_SAMPLE:BOOL=OFF
+     -DWITH_SERVER:BOOL=OFF
+diff --git a/client/iOS/cmake/ExternalLibPNG.cmake b/client/iOS/cmake/ExternalLibPNG.cmake
+index 48f8b2d..1673211 100644
+--- a/client/iOS/cmake/ExternalLibPNG.cmake
++++ b/client/iOS/cmake/ExternalLibPNG.cmake
+@@ -4,5 +4,5 @@ include(DepVersions)
+ ExternalProject_Add(
+   libpng URL https://github.com/pnggroup/libpng/archive/refs/tags/${PNG_VERSION}.tar.gz URL_HASH ${PNG_HASH}
+   LIST_SEPARATOR | DOWNLOAD_EXTRACT_TIMESTAMP OFF CMAKE_CACHE_ARGS ${IOS_CMAKE_CACHE_ARGS}
+-  CMAKE_ARGS ${IOS_CMAKE_ARGS} -DPNG_TESTS:BOOL=OFF -DPNG_TOOLS:BOOL=OFF
++  CMAKE_ARGS ${IOS_CMAKE_ARGS} -DPNG_TESTS:BOOL=OFF -DPNG_TOOLS:BOOL=OFF -DPNG_FRAMEWORK:BOOL=OFF
+ )
+diff --git a/client/iOS/cmake/ExternalOpenSSL.cmake b/client/iOS/cmake/ExternalOpenSSL.cmake
+index 4970407..67e03ef 100644
+--- a/client/iOS/cmake/ExternalOpenSSL.cmake
++++ b/client/iOS/cmake/ExternalOpenSSL.cmake
+@@ -1,6 +1,12 @@
+ include(ExternalProject)
++include(ProcessorCount)
+ include(DepVersions)
+ 
++ProcessorCount(_ossl_jobs)
++if(NOT _ossl_jobs OR _ossl_jobs LESS 1)
++  set(_ossl_jobs 4)
++endif()
++
+ set(_ossl_arch "${CMAKE_OSX_ARCHITECTURES}")
+ 
+ if(PLATFORM MATCHES "SIMULATOR")
+@@ -13,7 +19,11 @@ if(PLATFORM MATCHES "SIMULATOR")
+ else()
+   set(_ossl_sdk "iphoneos")
+   set(_ossl_platform "iPhoneOS")
+-  set(_ossl_config_args "iphoneos-cross")
++  if(_ossl_arch STREQUAL "arm64")
++    set(_ossl_config_args "ios64-cross")
++  else()
++    set(_ossl_config_args "iphoneos-cross")
++  endif()
+   set(_ossl_cc_extra "-miphoneos-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+ endif()
+ 
+@@ -21,12 +31,20 @@ execute_process(COMMAND xcode-select -print-path OUTPUT_VARIABLE _xcode_dev OUTP
+ execute_process(
+   COMMAND xcrun --sdk ${_ossl_sdk} --show-sdk-version OUTPUT_VARIABLE _ossl_sdk_ver OUTPUT_STRIP_TRAILING_WHITESPACE
+ )
++execute_process(
++  COMMAND xcrun --sdk ${_ossl_sdk} --find clang OUTPUT_VARIABLE _ossl_clang OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++if(NOT _ossl_clang)
++  set(_ossl_clang "${_xcode_dev}/usr/bin/gcc")
++endif()
+ 
+ set(_ossl_cross_top "${_xcode_dev}/Platforms/${_ossl_platform}.platform/Developer")
+ set(_ossl_cross_sdk "${_ossl_platform}${_ossl_sdk_ver}.sdk")
+-set(_ossl_cc "${_xcode_dev}/usr/bin/gcc -arch ${_ossl_arch} ${_ossl_cc_extra}")
++set(_ossl_cc "${_ossl_clang} -arch ${_ossl_arch} ${_ossl_cc_extra}")
+ 
+-set(_ossl_env "CROSS_TOP=${_ossl_cross_top}" "CROSS_SDK=${_ossl_cross_sdk}" "CC=${_ossl_cc}")
++set(_ossl_env --unset=SDKROOT --unset=IPHONEOS_DEPLOYMENT_TARGET "CROSS_TOP=${_ossl_cross_top}"
++              "CROSS_SDK=${_ossl_cross_sdk}" "CC=${_ossl_cc}"
++)
+ 
+ if(BUILD_SHARED_LIBS)
+   set(ARGS shared)
+@@ -45,6 +63,6 @@ ExternalProject_Add(
+   URL_HASH ${OPENSSL_HASH}
+   CONFIGURE_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} perl <SOURCE_DIR>/Configure ${_ossl_config_args} ${ARGS}
+                     no-tests no-apps no-docs --prefix=${DEPS_INSTALL_DIR} --libdir=${CMAKE_INSTALL_LIBDIR}
+-  BUILD_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make -j build_sw
++  BUILD_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make -j${_ossl_jobs} build_sw
+   INSTALL_COMMAND ${CMAKE_COMMAND} -E env ${_ossl_env} make install_sw
+ )
+diff --git a/client/iOS/cmake/build-dav1d.sh b/client/iOS/cmake/build-dav1d.sh
+new file mode 100755
+index 0000000..dde8164
+--- /dev/null
++++ b/client/iOS/cmake/build-dav1d.sh
+@@ -0,0 +1,39 @@
++#!/usr/bin/env bash
++# Test builds only: dav1d is what FreeRDP needs to enable VideoToolbox for AV1
++# build-dav1d.sh <source> <prefix> <libdir> <deployment target>
++set -euo pipefail
++
++SOURCE="$1"
++PREFIX="$2"
++LIBDIR="$3"
++TARGET="$4"
++WORK="$(mktemp -d)"
++trap 'rm -rf "${WORK}"' EXIT
++
++# Xcode's settings are for the app, not for the tools
++unset SDKROOT IPHONEOS_DEPLOYMENT_TARGET MACOSX_DEPLOYMENT_TARGET
++
++python3 -m venv "${WORK}/tools"
++"${WORK}/tools/bin/pip" install -q --only-binary :all: meson ninja
++export PATH="${WORK}/tools/bin:${PATH}"
++
++FLAGS="'-arch', 'arm64', '-isysroot', '$(xcrun --sdk iphoneos --show-sdk-path)', '-miphoneos-version-min=${TARGET}'"
++cat > "${WORK}/ios.txt" <<EOF
++[binaries]
++c = '$(xcrun --sdk iphoneos --find clang)'
++ar = '$(xcrun --sdk iphoneos --find ar)'
++strip = '$(xcrun --sdk iphoneos --find strip)'
++[built-in options]
++c_args = [${FLAGS}]
++c_link_args = [${FLAGS}]
++[host_machine]
++system = 'darwin'
++subsystem = 'ios'
++cpu_family = 'aarch64'
++cpu = 'arm64'
++endian = 'little'
++EOF
++meson setup "${WORK}/build" "${SOURCE}" --cross-file "${WORK}/ios.txt" \
++  --prefix "${PREFIX}" --libdir "${LIBDIR}" --buildtype release --default-library static \
++  -Denable_asm=false -Denable_tools=false -Denable_tests=false
++meson install -C "${WORK}/build"
+diff --git a/client/iOS/iFreeRDP.plist.in b/client/iOS/iFreeRDP.plist.in
+index 582576a..c5a672b 100644
+--- a/client/iOS/iFreeRDP.plist.in
++++ b/client/iOS/iFreeRDP.plist.in
+@@ -5,7 +5,7 @@
+ 	<key>CFBundleDevelopmentRegion</key>
+ 	<string>English</string>
+ 	<key>CFBundleDisplayName</key>
+-	<string>@PROJECT_NAME@</string>
++	<string>iFreeRDP Test</string>
+ 	<key>CFBundleExecutable</key>
+ 	<string>@PROJECT_NAME@</string>
+ 	<key>CFBundleIconFiles</key>

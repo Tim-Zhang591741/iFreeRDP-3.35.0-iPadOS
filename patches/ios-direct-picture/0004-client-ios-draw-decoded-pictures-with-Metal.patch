@@ -1,0 +1,775 @@
+From 8affbd1d98337b4f1fbfb7fa051a556095b42aaf Mon Sep 17 00:00:00 2001
+From: Tim-Zhang591741 <162634712+Tim-Zhang591741@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 14:40:21 +0800
+Subject: [PATCH 4/4] [client,ios] draw decoded pictures with Metal
+
+Draw the pictures of VideoToolbox straight from the memory of the decoder
+to the desktop texture. The shader converts the colors the same way as
+the primitives do. The desktop buffer is only used for the rest of the
+desktop.
+
+The desktop texture is no longer updated while the GPU still reads it, as
+the desktop buffer is out of date where a picture is shown.
+
+If Metal can't draw a picture, the session goes back to converting them.
+---
+ client/iOS/CMakeLists.txt                     |   4 +
+ .../Controllers/RDPSessionViewController.m    |   6 +
+ client/iOS/FreeRDP/ios_freerdp.m              |  32 ++-
+ client/iOS/Models/RDPSession.h                |  37 ++++
+ client/iOS/Models/RDPSession.m                | 146 +++++++++++++
+ client/iOS/Views/RDPSessionView.h             |   1 +
+ client/iOS/Views/RDPSessionView.m             | 193 +++++++++++++++---
+ 7 files changed, 393 insertions(+), 26 deletions(-)
+
+diff --git a/client/iOS/CMakeLists.txt b/client/iOS/CMakeLists.txt
+index 82dfadf..0622e24 100644
+--- a/client/iOS/CMakeLists.txt
++++ b/client/iOS/CMakeLists.txt
+@@ -251,6 +251,7 @@ source_group(
+ # import libraries
+ find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
+ find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
++find_library(COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
+ find_library(SECURITY_FRAMEWORK Security REQUIRED)
+ find_library(UIKIT_FRAMEWORK UIKit REQUIRED)
+ find_library(SYSTEMCONFIGURATION_FRAMEWORK SystemConfiguration REQUIRED)
+@@ -259,10 +260,12 @@ find_library(QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
+ find_library(WEBKIT_FRAMEWORK WebKit REQUIRED)
+ find_library(GAMECONTROLLER_FRAMEWORK GameController REQUIRED)
+ find_library(AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
++find_library(VIDEOTOOLBOX_FRAMEWORK VideoToolbox REQUIRED)
+ 
+ set(EXTRA_LIBS
+     ${FOUNDATION_FRAMEWORK}
+     ${COREGRAPHICS_FRAMEWORK}
++    ${COREVIDEO_FRAMEWORK}
+     ${METAL_FRAMEWORK}
+     ${QUARTZCORE_FRAMEWORK}
+     ${SECURITY_FRAMEWORK}
+@@ -271,6 +274,7 @@ set(EXTRA_LIBS
+     ${WEBKIT_FRAMEWORK}
+     ${GAMECONTROLLER_FRAMEWORK}
+     ${AVFOUNDATION_FRAMEWORK}
++    ${VIDEOTOOLBOX_FRAMEWORK}
+ )
+ 
+ set(IOS_CLIENT_ICON_FILES "")
+diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
+index ed9e8a7..4cb3426 100644
+--- a/client/iOS/Controllers/RDPSessionViewController.m
++++ b/client/iOS/Controllers/RDPSessionViewController.m
+@@ -604,6 +604,12 @@
+ 	[_session_view setNeedsDisplayInRemoteRect:rect];
+ }
+ 
++- (void)sessionNeedsPictureRedraw:(RDPSession *)session
++{
++	(void)session;
++	[_session_view setNeedsDisplayForPicture];
++}
++
+ - (void)session:(RDPSession *)session didSetRemoteCursor:(RDPCursor *)cursor
+ {
+ 	(void)session;
+diff --git a/client/iOS/FreeRDP/ios_freerdp.m b/client/iOS/FreeRDP/ios_freerdp.m
+index d43b8b8..8da96f8 100644
+--- a/client/iOS/FreeRDP/ios_freerdp.m
++++ b/client/iOS/FreeRDP/ios_freerdp.m
+@@ -42,6 +42,29 @@ typedef struct
+ 
+ #pragma mark Connection helpers
+ 
++/* Hand decoded pictures to the view, see pcRdpgfxVideoPicture */
++static BOOL ios_video_picture(RdpgfxClientContext *gfx, void *picture, UINT32 originX,
++                              UINT32 originY, const RECTANGLE_16 *rects, UINT32 numRects)
++{
++	WINPR_ASSERT(gfx);
++
++	rdpGdi *gdi = (rdpGdi *)gfx->custom;
++	WINPR_ASSERT(gdi);
++
++	mfInfo *mfi = MFI_FROM_INSTANCE(gdi->context->instance);
++	WINPR_ASSERT(mfi);
++
++	if (!picture)
++	{
++		[mfi->session clearPicture];
++		return TRUE;
++	}
++	return [mfi->session showPicture:(CVPixelBufferRef)picture
++	                          origin:CGPointMake(originX, originY)
++	                           rects:rects
++	                           count:numRects];
++}
++
+ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConnectedEventArgs *e)
+ {
+ 	WLog_INFO(TAG, "ios_OnChannelConnectedEventHandler, channel %s", e->name);
+@@ -61,7 +84,10 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
+ 	{
+ 		if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
+ 		{
+-			if (!gdi_graphics_pipeline_init(afc->_p.gdi, (RdpgfxClientContext *)e->pInterface))
++			RdpgfxClientContext *gfx = (RdpgfxClientContext *)e->pInterface;
++			if (gdi_graphics_pipeline_init(afc->_p.gdi, gfx))
++				gfx->VideoPicture = ios_video_picture;
++			else
+ 				WLog_ERR(TAG, "gdi_graphics_pipeline_init failed");
+ 		}
+ 		else
+@@ -100,7 +126,9 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
+ 	{
+ 		if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
+ 		{
+-			gdi_graphics_pipeline_uninit(afc->_p.gdi, (RdpgfxClientContext *)e->pInterface);
++			RdpgfxClientContext *gfx = (RdpgfxClientContext *)e->pInterface;
++			gfx->VideoPicture = nullptr;
++			gdi_graphics_pipeline_uninit(afc->_p.gdi, gfx);
+ 		}
+ 		else
+ 		{
+diff --git a/client/iOS/Models/RDPSession.h b/client/iOS/Models/RDPSession.h
+index f49df81..13921d5 100644
+--- a/client/iOS/Models/RDPSession.h
++++ b/client/iOS/Models/RDPSession.h
+@@ -10,8 +10,10 @@
+ 
+ #import <Foundation/Foundation.h>
+ #import <UIKit/UIKit.h>
++#import <CoreVideo/CoreVideo.h>
+ 
+ #include <freerdp/freerdp.h>
++#include <freerdp/codec/region.h>
+ 
+ // forward declaration
+ @class RDPSession;
+@@ -23,6 +25,17 @@
+ extern NSString *TSXSessionDidDisconnectNotification;
+ extern NSString *TSXSessionDidFailToConnectNotification;
+ 
++// parts of a decoded picture that the bitmap context does not have
++typedef struct
++{
++	CVPixelBufferRef buffer; // nullptr if there is nothing to draw
++	CGPoint origin;          // of the picture on the desktop
++	RECTANGLE_16 *rects;     // relative to the picture
++	UINT32 count;
++} RDPSessionPicture;
++
++void RDPSessionPictureRelease(RDPSessionPicture *picture);
++
+ // protocol for session notifications
+ @protocol RDPSessionDelegate <NSObject>
+ @optional
+@@ -37,6 +50,7 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ - (void)sessionBitmapContextWillChange:(RDPSession *)session;
+ - (void)sessionBitmapContextDidChange:(RDPSession *)session;
+ - (void)session:(RDPSession *)session needsRedrawInRect:(CGRect)rect;
++- (void)sessionNeedsPictureRedraw:(RDPSession *)session;
+ - (void)session:(RDPSession *)session didSetRemoteCursor:(RDPCursor *)cursor;
+ - (void)session:(RDPSession *)session didMoveRemoteCursor:(CGPoint)position;
+ - (void)sessionDidHideRemoteCursor:(RDPSession *)session;
+@@ -72,6 +86,13 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ 
+ 	// flag that specifies whether the RDP toolbar is visible
+ 	BOOL _toolbar_visible;
++
++	// the last decoded picture, set on the connection thread and drawn on the main thread
++	NSLock *_picture_lock;
++	CVPixelBufferRef _picture;
++	CGPoint _picture_origin;
++	REGION16 _picture_region; // where the picture replaces the bitmap context
++	REGION16 _undrawn_region; // the part of it that the view has not drawn yet
+ }
+ 
+ @property(readonly) ConnectionParams *params;
+@@ -81,6 +102,9 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ @property(readonly) CGContextRef bitmapContext;
+ @property(readonly) NSCondition *uiRequestCompleted;
+ 
++// whether the view can draw decoded pictures, otherwise they go to the bitmap context
++@property(assign) BOOL viewDrawsPictures;
++
+ // initialize a new session with the given bookmark
+ - (id)initWithBookmark:(ComputerBookmark *)bookmark;
+ 
+@@ -113,6 +137,19 @@ extern NSString *TSXSessionDidFailToConnectNotification;
+ // session needs a refresh of its view
+ - (void)setNeedsDisplayInRectAsValue:(NSValue *)rect_value;
+ 
++// draw a decoded picture instead of the bitmap context, returns NO if that is not possible
++- (BOOL)showPicture:(CVPixelBufferRef)picture
++             origin:(CGPoint)origin
++              rects:(const RECTANGLE_16 *)rects
++              count:(UINT32)count;
++
++// the bitmap context has all the content again
++- (void)clearPicture;
++
++// get what the picture replaces in a part of the desktop, and with undrawn also all that was not
++// returned that way before; the caller releases the result
++- (RDPSessionPicture)copyPictureInRect:(CGRect)rect undrawn:(BOOL)undrawn;
++
+ // handle cursor updated event
+ - (void)setRemoteCursor:(RDPCursor *)cursor;
+ - (void)setRemoteCursorPositionValue:(NSValue *)positionValue;
+diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
+index a878bf7..3dbb6a6 100644
+--- a/client/iOS/Models/RDPSession.m
++++ b/client/iOS/Models/RDPSession.m
+@@ -12,6 +12,8 @@
+ #import "ios_freerdp_ui.h"
+ #import "ios_freerdp_events.h"
+ 
++#import <VideoToolbox/VideoToolbox.h>
++
+ #import "RDPSession.h"
+ #import "RDPCursor.h"
+ #import "TSXTypes.h"
+@@ -21,6 +23,13 @@
+ NSString *TSXSessionDidDisconnectNotification = @"TSXSessionDidDisconnect";
+ NSString *TSXSessionDidFailToConnectNotification = @"TSXSessionDidFailToConnect";
+ 
++void RDPSessionPictureRelease(RDPSessionPicture *picture)
++{
++	CVPixelBufferRelease(picture->buffer);
++	free(picture->rects);
++	*picture = (RDPSessionPicture)WINPR_C_ARRAY_INIT;
++}
++
+ @interface RDPSession (Private)
+ - (void)runSession;
+ - (void)runSessionFinished:(NSNumber *)result;
+@@ -36,6 +45,7 @@ NSString *TSXSessionDidFailToConnectNotification = @"TSXSessionDidFailToConnect"
+ - (void)sessionDidActivateDisplayControl;
+ - (void)sessionBitmapContextWillChange;
+ - (void)sessionBitmapContextDidChange;
++- (void)sessionNeedsPictureRedraw;
+ @end
+ 
+ @implementation RDPSession
+@@ -89,6 +99,10 @@ static void freeArguments(int argc, char **argv)
+ 	if (!(self = [super init]))
+ 		return nil;
+ 
++	_picture_lock = [[NSLock alloc] init];
++	region16_init(&_picture_region);
++	region16_init(&_undrawn_region);
++
+ 	if (!bookmark)
+ 		[NSException raise:NSInvalidArgumentException
+ 		            format:@"%s: params may not be nil.", __func__];
+@@ -299,6 +313,10 @@ out_free:
+ 	[_params release];
+ 	[_ui_request_completed release];
+ 	ios_freerdp_free(_freerdp);
++	CVPixelBufferRelease(_picture);
++	region16_uninit(&_picture_region);
++	region16_uninit(&_undrawn_region);
++	[_picture_lock release];
+ 	[super dealloc];
+ }
+ 
+@@ -435,6 +453,95 @@ out_free:
+ 		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
+ }
+ 
++- (BOOL)showPicture:(CVPixelBufferRef)picture
++             origin:(CGPoint)origin
++              rects:(const RECTANGLE_16 *)rects
++              count:(UINT32)count
++{
++	const OSType format = CVPixelBufferGetPixelFormatType(picture);
++	if (![self viewDrawsPictures] || !CVPixelBufferGetIOSurface(picture) ||
++	    ((format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) &&
++	     (format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)))
++		return NO;
++
++	BOOL shown = YES;
++	[_picture_lock lock];
++	for (UINT32 i = 0; shown && (i < count); i++)
++		shown = region16_union_rect(&_picture_region, &_picture_region, &rects[i]) &&
++		        region16_union_rect(&_undrawn_region, &_undrawn_region, &rects[i]);
++	if (shown)
++	{
++		CVPixelBufferRetain(picture);
++		CVPixelBufferRelease(_picture);
++		_picture = picture;
++		_picture_origin = origin;
++	}
++	[_picture_lock unlock];
++
++	if (shown)
++		[self performSelectorOnMainThread:@selector(sessionNeedsPictureRedraw)
++		                       withObject:nil
++		                    waitUntilDone:NO];
++	return shown;
++}
++
++- (void)clearPicture
++{
++	[_picture_lock lock];
++	CVPixelBufferRelease(_picture);
++	_picture = nullptr;
++	region16_clear(&_picture_region);
++	region16_clear(&_undrawn_region);
++	[_picture_lock unlock];
++}
++
++- (RDPSessionPicture)copyPictureInRect:(CGRect)rect undrawn:(BOOL)undrawn
++{
++	RDPSessionPicture result = WINPR_C_ARRAY_INIT;
++	REGION16 region;
++	region16_init(&region);
++
++	[_picture_lock lock];
++	if (_picture)
++	{
++		BOOL rc = YES;
++		const CGRect bounds =
++		    CGRectMake(0, 0, MIN(CVPixelBufferGetWidth(_picture), UINT16_MAX),
++		               MIN(CVPixelBufferGetHeight(_picture), UINT16_MAX));
++		const CGRect part = CGRectIntersection(
++		    CGRectIntegral(CGRectOffset(rect, -_picture_origin.x, -_picture_origin.y)), bounds);
++		if (!CGRectIsEmpty(part))
++		{
++			const RECTANGLE_16 area = { .left = (UINT16)CGRectGetMinX(part),
++				                        .top = (UINT16)CGRectGetMinY(part),
++				                        .right = (UINT16)CGRectGetMaxX(part),
++				                        .bottom = (UINT16)CGRectGetMaxY(part) };
++			rc = region16_intersect_rect(&region, &_picture_region, &area);
++		}
++
++		UINT32 count = 0;
++		const RECTANGLE_16 *rects = region16_rects(&_undrawn_region, &count);
++		for (UINT32 i = 0; rc && undrawn && (i < count); i++)
++			rc = region16_union_rect(&region, &region, &rects[i]);
++
++		rects = region16_rects(&region, &count);
++		if (rc && (count > 0))
++			result.rects = rectangles_clone(rects, count);
++		if (result.rects)
++		{
++			result.buffer = CVPixelBufferRetain(_picture);
++			result.origin = _picture_origin;
++			result.count = count;
++			if (undrawn)
++				region16_clear(&_undrawn_region);
++		}
++	}
++	[_picture_lock unlock];
++
++	region16_uninit(&region);
++	return result;
++}
++
+ - (void)setRemoteCursor:(RDPCursor *)cursor
+ {
+ 	if ([[self delegate] respondsToSelector:@selector(session:didSetRemoteCursor:)])
+@@ -468,6 +575,38 @@ out_free:
+ #pragma mark -
+ #pragma mark interface functions
+ 
++// Draw what the bitmap context lacks, with the desktop scaled to size. The y axis points up.
++- (void)drawPictureInContext:(CGContextRef)context size:(CGSize)size
++{
++	const CGFloat width = CGBitmapContextGetWidth([self mfi]->bitmap_context);
++	const CGFloat height = CGBitmapContextGetHeight([self mfi]->bitmap_context);
++	RDPSessionPicture picture = [self copyPictureInRect:CGRectMake(0, 0, width, height)
++	                                            undrawn:NO];
++	CGImageRef image = nullptr;
++	if (picture.buffer &&
++	    (VTCreateCGImageFromCVPixelBuffer(picture.buffer, nullptr, &image) == noErr))
++	{
++		CGContextSaveGState(context);
++		CGContextTranslateCTM(context, 0, size.height);
++		CGContextScaleCTM(context, size.width / width, -size.height / height);
++		CGContextTranslateCTM(context, picture.origin.x, picture.origin.y);
++		for (UINT32 i = 0; i < picture.count; i++)
++		{
++			const RECTANGLE_16 *rect = &picture.rects[i];
++			CGContextAddRect(context, CGRectMake(rect->left, rect->top, rect->right - rect->left,
++			                                     rect->bottom - rect->top));
++		}
++		CGContextClip(context);
++		CGContextTranslateCTM(context, 0, CGImageGetHeight(image));
++		CGContextScaleCTM(context, 1.0, -1.0);
++		CGContextDrawImage(
++		    context, CGRectMake(0, 0, CGImageGetWidth(image), CGImageGetHeight(image)), image);
++		CGContextRestoreGState(context);
++	}
++	CGImageRelease(image);
++	RDPSessionPictureRelease(&picture);
++}
++
+ - (UIImage *)getScreenshotWithSize:(CGSize)size
+ {
+ 	NSAssert([self mfi]->bitmap_context != nil,
+@@ -478,6 +617,7 @@ out_free:
+ 	CGContextScaleCTM(UIGraphicsGetCurrentContext(), 1.0, -1.0);
+ 	CGContextDrawImage(UIGraphicsGetCurrentContext(), CGRectMake(0, 0, size.width, size.height),
+ 	                   cgImage);
++	[self drawPictureInContext:UIGraphicsGetCurrentContext() size:size];
+ 	UIImage *viewImage = UIGraphicsGetImageFromCurrentImageContext();
+ 	UIGraphicsEndImageContext();
+ 	CGImageRelease(cgImage);
+@@ -607,6 +747,12 @@ out_free:
+ 		[[self delegate] sessionBitmapContextDidChange:self];
+ }
+ 
++- (void)sessionNeedsPictureRedraw
++{
++	if ([[self delegate] respondsToSelector:@selector(sessionNeedsPictureRedraw:)])
++		[[self delegate] sessionNeedsPictureRedraw:self];
++}
++
+ - (void)sessionRequestsAuthenticationWithParams:(NSMutableDictionary *)params
+ {
+ 	if ([[self delegate] respondsToSelector:@selector(session:requestsAuthenticationWithParams:)])
+diff --git a/client/iOS/Views/RDPSessionView.h b/client/iOS/Views/RDPSessionView.h
+index 722bccc..e7ff921 100644
+--- a/client/iOS/Views/RDPSessionView.h
++++ b/client/iOS/Views/RDPSessionView.h
+@@ -23,6 +23,7 @@
+ - (void)setSession:(RDPSession *)session;
+ - (void)prepareForBitmapContextChange;
+ - (void)setNeedsDisplayInRemoteRect:(CGRect)rect;
++- (void)setNeedsDisplayForPicture;
+ - (void)setRemoteCursor:(RDPCursor *)cursor;
+ - (void)setRemoteCursorPosition:(CGPoint)position;
+ - (void)showRemoteCursor;
+diff --git a/client/iOS/Views/RDPSessionView.m b/client/iOS/Views/RDPSessionView.m
+index 87ed114..30a6a03 100644
+--- a/client/iOS/Views/RDPSessionView.m
++++ b/client/iOS/Views/RDPSessionView.m
+@@ -15,6 +15,7 @@
+ #include <winpr/wtypes.h>
+ #include <freerdp/locale/keyboard.h>
+ 
++#import <CoreVideo/CoreVideo.h>
+ #import <Metal/Metal.h>
+ #import <QuartzCore/CAMetalLayer.h>
+ 
+@@ -34,11 +35,15 @@
+ 	id<MTLDevice> _metalDevice;
+ 	id<MTLCommandQueue> _commandQueue;
+ 	id<MTLRenderPipelineState> _pipelineState;
++	id<MTLRenderPipelineState> _picturePipelineState;
++	CVMetalTextureCacheRef _pictureTextureCache;
++	id<MTLCommandBuffer> _lastCommandBuffer;
+ 	id<MTLTexture> _desktopTexture;
+ 	CADisplayLink *_displayLink;
+ 	RDPSessionDisplayLinkTarget *_displayLinkTarget;
+ 	CGRect _pendingDirtyRect;
+ 	BOOL _hasPendingDirtyRect;
++	BOOL _hasPendingPicture;
+ 	CGSize _drawableSize;
+ 	UIImageView *_cursorImageView;
+ 	CGPoint _cursorPosition;
+@@ -51,6 +56,8 @@
+ - (void)configureMetal;
+ - (void)configureDesktopTexture;
+ - (void)scheduleRender;
++- (BOOL)encodePicture:(const RDPSessionPicture *)picture
++        commandBuffer:(id<MTLCommandBuffer>)commandBuffer;
+ - (void)renderDisplayLink:(CADisplayLink *)displayLink;
+ @end
+ 
+@@ -86,6 +93,7 @@
+ - (void)setSession:(RDPSession *)session
+ {
+ 	_session = session;
++	[_session setViewDrawsPictures:(_picturePipelineState != nil)];
+ 	[self configureDesktopTexture];
+ 	[self setNeedsDisplayInRemoteRect:[self bounds]];
+ }
+@@ -102,6 +110,7 @@
+ 	_session = nil;
+ 	_pendingDirtyRect = CGRectNull;
+ 	_hasPendingDirtyRect = NO;
++	_hasPendingPicture = NO;
+ 	_drawableSize = CGSizeZero;
+ 	_cursorPosition = CGPointZero;
+ 	_cursorHotspot = CGPointZero;
+@@ -195,6 +204,29 @@
+ 	     "  constexpr sampler textureSampler(address::clamp_to_edge, filter::linear);\n"
+ 	     "  float4 color = desktop.sample(textureSampler, in.texCoord);\n"
+ 	     "  return float4(color.rgb, 1.0);\n"
++	     "}\n"
++	     // Parts of a 4:2:0 picture at 1:1 on the desktop texture, converted like FreeRDP does it:
++	     // BT.709, full range, one chroma sample for 2x2 pixels.
++	     // target: the origin of the picture on the desktop, the size of the desktop
++	     "vertex float4 pictureVertex(uint vertexID [[vertex_id]], "
++	     "uint instanceID [[instance_id]], constant ushort4 *rects [[buffer(0)]], "
++	     "constant float4 &target [[buffer(1)]]) {\n"
++	     "  float4 rect = float4(rects[instanceID]);\n"
++	     "  float2 corner = float2((vertexID & 2) ? rect.z : rect.x, "
++	     "(vertexID & 1) ? rect.w : rect.y);\n"
++	     "  float2 position = (target.xy + corner) / target.zw * 2.0 - 1.0;\n"
++	     "  return float4(position.x, -position.y, 0.0, 1.0);\n"
++	     "}\n"
++	     "fragment float4 pictureFragment(float4 position [[position]], "
++	     "constant float4 &target [[buffer(1)]], "
++	     "texture2d<float, access::read> luma [[texture(0)]], "
++	     "texture2d<float, access::read> chroma [[texture(1)]]) {\n"
++	     "  uint2 pixel = uint2(position.xy - target.xy);\n"
++	     "  float y = luma.read(pixel).r;\n"
++	     "  float2 uv = chroma.read(pixel / 2).rg - 128.0 / 255.0;\n"
++	     "  float3 color = float3(y + 1.5748 * uv.y, y - 0.1873 * uv.x - 0.4681 * uv.y, "
++	     "y + 1.8556 * uv.x);\n"
++	     "  return float4(saturate(color), 1.0);\n"
+ 	     "}\n";
+ 
+ 	NSError *error = nil;
+@@ -217,14 +249,29 @@
+ 	_pipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor error:&error];
+ 	[vertexFunction release];
+ 	[fragmentFunction release];
+-	[library release];
+ 
+ 	if (!_pipelineState)
+ 	{
+ 		NSLog(@"Failed to create iFreeRDP Metal pipeline: %@", error);
++		[library release];
+ 		return;
+ 	}
+ 
++	// Without this one the session converts the pictures itself.
++	vertexFunction = [library newFunctionWithName:@"pictureVertex"];
++	fragmentFunction = [library newFunctionWithName:@"pictureFragment"];
++	[descriptor setVertexFunction:vertexFunction];
++	[descriptor setFragmentFunction:fragmentFunction];
++	if (CVMetalTextureCacheCreate(kCFAllocatorDefault, nullptr, _metalDevice, nullptr,
++	                              &_pictureTextureCache) == kCVReturnSuccess)
++		_picturePipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor
++		                                                                     error:&error];
++	if (!_picturePipelineState)
++		NSLog(@"Failed to create iFreeRDP Metal picture pipeline: %@", error);
++	[vertexFunction release];
++	[fragmentFunction release];
++	[library release];
++
+ 	_displayLinkTarget = [[RDPSessionDisplayLinkTarget alloc] initWithView:self];
+ 	_displayLink = [[CADisplayLink displayLinkWithTarget:_displayLinkTarget
+ 	                                            selector:@selector(displayLinkDidFire:)] retain];
+@@ -252,7 +299,7 @@
+ 	                                                       width:width
+ 	                                                      height:height
+ 	                                                   mipmapped:NO];
+-	[descriptor setUsage:MTLTextureUsageShaderRead];
++	[descriptor setUsage:MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget];
+ 	[descriptor setStorageMode:MTLStorageModeShared];
+ 	_desktopTexture = [_metalDevice newTextureWithDescriptor:descriptor];
+ }
+@@ -260,6 +307,7 @@
+ - (void)prepareForBitmapContextChange
+ {
+ 	[_displayLink setPaused:YES];
++	_hasPendingPicture = NO;
+ 	_hasPendingDirtyRect = NO;
+ 	_pendingDirtyRect = CGRectNull;
+ 	[_desktopTexture release];
+@@ -281,9 +329,18 @@
+ 	[self scheduleRender];
+ }
+ 
++- (void)setNeedsDisplayForPicture
++{
++	if (!_desktopTexture)
++		return;
++
++	_hasPendingPicture = YES;
++	[self scheduleRender];
++}
++
+ - (void)scheduleRender
+ {
+-	if ([self window] && _displayLink && _hasPendingDirtyRect)
++	if ([self window] && _displayLink && (_hasPendingDirtyRect || _hasPendingPicture))
+ 		[_displayLink setPaused:NO];
+ }
+ 
+@@ -317,15 +374,84 @@
+ 		                                             [_desktopTexture height])];
+ }
+ 
++// Draw parts of a decoded picture to the desktop texture, straight from the decoder's memory.
++- (BOOL)encodePicture:(const RDPSessionPicture *)picture
++        commandBuffer:(id<MTLCommandBuffer>)commandBuffer
++{
++	const MTLPixelFormat formats[2] = { MTLPixelFormatR8Unorm, MTLPixelFormatRG8Unorm };
++	CVMetalTextureRef planes[2] = WINPR_C_ARRAY_INIT;
++	id<MTLTexture> textures[2] = { nil, nil };
++	for (size_t i = 0; i < ARRAYSIZE(planes); i++)
++	{
++		const CVReturn status = CVMetalTextureCacheCreateTextureFromImage(
++		    kCFAllocatorDefault, _pictureTextureCache, picture->buffer, nullptr, formats[i],
++		    CVPixelBufferGetWidthOfPlane(picture->buffer, i),
++		    CVPixelBufferGetHeightOfPlane(picture->buffer, i), i, &planes[i]);
++		if ((status == kCVReturnSuccess) && planes[i])
++			textures[i] = CVMetalTextureGetTexture(planes[i]);
++	}
++
++	id<MTLBuffer> rects =
++	    [[_metalDevice newBufferWithBytes:picture->rects
++	                               length:picture->count * sizeof(RECTANGLE_16)
++	                              options:MTLResourceStorageModeShared] autorelease];
++	id<MTLRenderCommandEncoder> encoder = nil;
++	if (textures[0] && textures[1] && rects)
++	{
++		MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
++		[[pass colorAttachments][0] setTexture:_desktopTexture];
++		[[pass colorAttachments][0] setLoadAction:MTLLoadActionLoad];
++		[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
++		encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
++	}
++
++	if (encoder)
++	{
++		const float target[4] = { (float)picture->origin.x, (float)picture->origin.y,
++			                      (float)[_desktopTexture width], (float)[_desktopTexture height] };
++		[encoder setRenderPipelineState:_picturePipelineState];
++		[encoder setVertexBuffer:rects offset:0 atIndex:0];
++		[encoder setVertexBytes:target length:sizeof(target) atIndex:1];
++		[encoder setFragmentBytes:target length:sizeof(target) atIndex:1];
++		[encoder setFragmentTexture:textures[0] atIndex:0];
++		[encoder setFragmentTexture:textures[1] atIndex:1];
++		[encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip
++		            vertexStart:0
++		            vertexCount:4
++		          instanceCount:picture->count];
++		[encoder endEncoding];
++	}
++
++	// The decoder must not reuse the memory before the GPU has read it.
++	CVMetalTextureRef luma = planes[0];
++	CVMetalTextureRef chroma = planes[1];
++	CVPixelBufferRef buffer = CVPixelBufferRetain(picture->buffer);
++	[commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
++	    (void)completed;
++	    if (luma)
++		    CFRelease(luma);
++	    if (chroma)
++		    CFRelease(chroma);
++	    CVPixelBufferRelease(buffer);
++	}];
++	CVMetalTextureCacheFlush(_pictureTextureCache, 0);
++	return encoder != nil;
++}
++
+ - (void)renderDisplayLink:(CADisplayLink *)displayLink
+ {
+ 	(void)displayLink;
+-	if (!_hasPendingDirtyRect || !_desktopTexture || !_pipelineState)
++	if ((!_hasPendingDirtyRect && !_hasPendingPicture) || !_desktopTexture || !_pipelineState)
+ 	{
+ 		[_displayLink setPaused:YES];
+ 		return;
+ 	}
+ 
++	// The upload below must not change the desktop texture while the GPU reads it: where a picture
++	// is shown, the bitmap context is out of date. Try again with the next refresh.
++	if (_lastCommandBuffer && ([_lastCommandBuffer status] < MTLCommandBufferStatusCompleted))
++		return;
++
+ 	CGContextRef bitmapContext = (_session != nil) ? [_session bitmapContext] : nil;
+ 	BYTE *source = bitmapContext ? CGBitmapContextGetData(bitmapContext) : nullptr;
+ 	if (!source)
+@@ -334,29 +460,44 @@
+ 		return;
+ 	}
+ 
++	id<CAMetalDrawable> drawable = [(CAMetalLayer *)[self layer] nextDrawable];
++	id<MTLCommandBuffer> commandBuffer = drawable ? [_commandQueue commandBuffer] : nil;
++	if (!commandBuffer)
++	{
++		[_displayLink setPaused:YES];
++		return;
++	}
++
++	const BOOL hasDirtyRect = _hasPendingDirtyRect;
+ 	CGRect dirtyRect = _pendingDirtyRect;
+ 	_pendingDirtyRect = CGRectNull;
+ 	_hasPendingDirtyRect = NO;
+-	NSUInteger x = (NSUInteger)CGRectGetMinX(dirtyRect);
+-	NSUInteger y = (NSUInteger)CGRectGetMinY(dirtyRect);
+-	NSUInteger width = (NSUInteger)CGRectGetWidth(dirtyRect);
+-	NSUInteger height = (NSUInteger)CGRectGetHeight(dirtyRect);
+-	NSUInteger bytesPerRow = CGBitmapContextGetBytesPerRow(bitmapContext);
+-	const NSUInteger bytesPerPixel = 4;
+-	MTLRegion region = MTLRegionMake2D(x, y, width, height);
+-	[_desktopTexture replaceRegion:region
+-	                   mipmapLevel:0
+-	                     withBytes:source + (y * bytesPerRow) + (x * bytesPerPixel)
+-	                   bytesPerRow:bytesPerRow];
++	_hasPendingPicture = NO;
+ 
+-	id<CAMetalDrawable> drawable = [(CAMetalLayer *)[self layer] nextDrawable];
+-	if (!drawable)
++	// Get the picture first: if the session updates the bitmap context after this, it also
++	// requests another redraw.
++	RDPSessionPicture picture = [_session copyPictureInRect:dirtyRect undrawn:YES];
++	if (hasDirtyRect)
+ 	{
+-		_pendingDirtyRect = dirtyRect;
+-		_hasPendingDirtyRect = YES;
+-		[_displayLink setPaused:YES];
+-		return;
++		NSUInteger x = (NSUInteger)CGRectGetMinX(dirtyRect);
++		NSUInteger y = (NSUInteger)CGRectGetMinY(dirtyRect);
++		NSUInteger width = (NSUInteger)CGRectGetWidth(dirtyRect);
++		NSUInteger height = (NSUInteger)CGRectGetHeight(dirtyRect);
++		NSUInteger bytesPerRow = CGBitmapContextGetBytesPerRow(bitmapContext);
++		const NSUInteger bytesPerPixel = 4;
++		MTLRegion region = MTLRegionMake2D(x, y, width, height);
++		[_desktopTexture replaceRegion:region
++		                   mipmapLevel:0
++		                     withBytes:source + (y * bytesPerRow) + (x * bytesPerPixel)
++		                   bytesPerRow:bytesPerRow];
++	}
++	if (picture.buffer && ![self encodePicture:&picture commandBuffer:commandBuffer])
++	{
++		NSLog(@"Failed to draw a decoded picture with Metal");
++		// from the next picture on they go to the bitmap context
++		[_session setViewDrawsPictures:NO];
+ 	}
++	RDPSessionPictureRelease(&picture);
+ 
+ 	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+ 	[[pass colorAttachments][0] setTexture:[drawable texture]];
+@@ -364,7 +505,6 @@
+ 	[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
+ 	[[pass colorAttachments][0] setClearColor:MTLClearColorMake(0.0, 0.0, 0.0, 1.0)];
+ 
+-	id<MTLCommandBuffer> commandBuffer = [_commandQueue commandBuffer];
+ 	id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+ 	[encoder setRenderPipelineState:_pipelineState];
+ 	[encoder setFragmentTexture:_desktopTexture atIndex:0];
+@@ -372,9 +512,10 @@
+ 	[encoder endEncoding];
+ 	[commandBuffer presentDrawable:drawable];
+ 	[commandBuffer commit];
++	[_lastCommandBuffer release];
++	_lastCommandBuffer = [commandBuffer retain];
+ 
+-	if (!_hasPendingDirtyRect)
+-		[_displayLink setPaused:YES];
++	[_displayLink setPaused:YES];
+ }
+ 
+ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
+@@ -587,6 +728,10 @@ static BOOL IsModifierHIDUsage(UIKeyboardHIDUsage usage)
+ 	[_displayLink release];
+ 	[_displayLinkTarget release];
+ 	[_desktopTexture release];
++	[_lastCommandBuffer release];
++	[_picturePipelineState release];
++	if (_pictureTextureCache)
++		CFRelease(_pictureTextureCache);
+ 	[_pipelineState release];
+ 	[_commandQueue release];
+ 	[_metalDevice release];
+-- 
+2.55.0
+

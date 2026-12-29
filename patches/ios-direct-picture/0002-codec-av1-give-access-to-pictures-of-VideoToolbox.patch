@@ -1,0 +1,496 @@
+From 13df383b7c94672de7a1841a9aa8d231c14381dc Mon Sep 17 00:00:00 2001
+From: Tim-Zhang591741 <162634712+Tim-Zhang591741@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 14:40:21 +0800
+Subject: [PATCH 2/4] [codec,av1] give access to pictures of VideoToolbox
+
+Add the same option and functions as for H.264. The software decoder
+still converts its pictures, also when it takes over from VideoToolbox.
+---
+ include/freerdp/codec/av1.h         |  23 +++++-
+ libfreerdp/codec/av1.c              | 101 +++++++++++++++++++++---
+ libfreerdp/codec/av1_videotoolbox.c | 116 ++++++++++++++++++----------
+ libfreerdp/codec/av1_videotoolbox.h |  14 +++-
+ 4 files changed, 200 insertions(+), 54 deletions(-)
+
+diff --git a/include/freerdp/codec/av1.h b/include/freerdp/codec/av1.h
+index d9bbb7b..df83531 100644
+--- a/include/freerdp/codec/av1.h
++++ b/include/freerdp/codec/av1.h
+@@ -51,7 +51,9 @@ extern "C"
+ 		FREERDP_AV1_CONTEXT_OPTION_CQ_LEVEL, /**< the quality of FREERDP_AV1_Q and FREERDP_AV1_CQ,
+ 		                                          1 to 63 (lower is better); 0 leaves libaom's */
+ 		FREERDP_AV1_CONTEXT_OPTION_THREADS,  /**< encoder threads, 0 for up to 4 */
+-		FREERDP_AV1_CONTEXT_OPTION_SPEED     /**< libaom's cpu-used, 0 (slowest) to 12 */
++		FREERDP_AV1_CONTEXT_OPTION_SPEED,    /**< libaom's cpu-used, 0 (slowest) to 12 */
++		FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE /**< see H264_CONTEXT_OPTION_HW_PICTURE,
++		                                           @since version 3.36.0 */
+ 	} FREERDP_AV1_CONTEXT_OPTION;
+ 
+ 	WINPR_ATTR_NODISCARD
+@@ -92,6 +94,25 @@ extern "C"
+ 	FREERDP_API BOOL freerdp_av1_context_get_last_decode(const FREERDP_AV1_CONTEXT* av1,
+ 	                                                     FREERDP_DECODE_RESULT* result);
+ 
++	/** @brief Get the last picture of freerdp_av1_decompress() as the platform's own object, see
++	 *  h264_context_get_picture()
++	 *
++	 *  @since version 3.36.0
++	 */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API void* freerdp_av1_context_get_picture(const FREERDP_AV1_CONTEXT* av1);
++
++	/** @brief Convert parts of the picture of freerdp_av1_context_get_picture() to RGB, see
++	 *  h264_context_convert_picture()
++	 *
++	 *  @since version 3.36.0
++	 */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API BOOL freerdp_av1_context_convert_picture(FREERDP_AV1_CONTEXT* av1, BYTE* pDstData,
++	                                                     DWORD DstFormat, UINT32 nDstStep,
++	                                                     const RECTANGLE_16* regionRects,
++	                                                     UINT32 numRegionRects);
++
+ 	FREERDP_API void freerdp_av1_context_free(FREERDP_AV1_CONTEXT* av1);
+ 
+ 	/** @brief create a new encoder/decoder instance for AV1 streams
+diff --git a/libfreerdp/codec/av1.c b/libfreerdp/codec/av1.c
+index 3de4b2c..b3d22db 100644
+--- a/libfreerdp/codec/av1.c
++++ b/libfreerdp/codec/av1.c
+@@ -95,8 +95,10 @@ struct S_FREERDP_AV1_CONTEXT
+ 	int webcodecs; /* VideoDecoder handle, 0 if unused */
+ #endif
+ #if defined(WITH_AV1_VIDEOTOOLBOX)
+-	AV1_VT* vt;    /* nullptr without a hardware AV1 decoder */
+-	bool vtStream; /* the current stream is VideoToolbox's (else the software decoder's) */
++	AV1_VT* vt;       /* nullptr without a hardware AV1 decoder */
++	bool vtStream;    /* the current stream is VideoToolbox's (else the software decoder's) */
++	bool hwPicture;   /* FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE */
++	bool unconverted; /* the last picture is VideoToolbox's and was not converted */
+ #endif
+ 	BYTE* yuvdata[3];
+ 	UINT32 yuvWidth;
+@@ -228,6 +230,14 @@ static BOOL av1_aom_damage(const FREERDP_AV1_CONTEXT* av1, const RECTANGLE_16* r
+ BOOL freerdp_av1_context_set_option(FREERDP_AV1_CONTEXT* av1, FREERDP_AV1_CONTEXT_OPTION option,
+                                     UINT32 value)
+ {
++	if (option == FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE)
++	{
++#if defined(WITH_AV1_VIDEOTOOLBOX)
++		av1->hwPicture = value != 0;
++#endif
++		/* only a request, the other decoders have no such pictures */
++		return !av1->encoder;
++	}
+ #if defined(WITH_LIBAOM)
+ 	switch (option)
+ 	{
+@@ -301,6 +311,10 @@ BOOL freerdp_av1_context_set_option(FREERDP_AV1_CONTEXT* av1, FREERDP_AV1_CONTEX
+ 
+ UINT32 freerdp_av1_context_get_option(FREERDP_AV1_CONTEXT* av1, FREERDP_AV1_CONTEXT_OPTION option)
+ {
++#if defined(WITH_AV1_VIDEOTOOLBOX)
++	if (option == FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE)
++		return av1->hwPicture ? 1 : 0;
++#endif
+ #if defined(WITH_LIBAOM)
+ 	switch (option)
+ 	{
+@@ -735,6 +749,56 @@ static INT32 av1_dav1d_drain_one(FREERDP_AV1_CONTEXT* av1, BYTE* pDstData, DWORD
+ }
+ #endif
+ 
++#if defined(WITH_AV1_VIDEOTOOLBOX)
++static INT32 av1_convert_vt_picture(FREERDP_AV1_CONTEXT* av1, BYTE* pDstData, DWORD DstFormat,
++                                    UINT32 nDstStep, UINT32 nDstWidth, UINT32 nDstHeight,
++                                    const RECTANGLE_16* regionRects, UINT32 numRegionRect)
++{
++	AV1_VT_PICTURE pic = WINPR_C_ARRAY_INIT;
++	if (!av1_vt_get_planes(av1->vt, &pic))
++		return -1;
++	return av1_convert_planar(av1, pic.i444, pic.planes, pic.strides, pic.width, pic.height,
++	                          pDstData, DstFormat, nDstStep, nDstWidth, nDstHeight, regionRects,
++	                          numRegionRect);
++}
++#endif
++
++void* freerdp_av1_context_get_picture(WINPR_ATTR_UNUSED const FREERDP_AV1_CONTEXT* av1)
++{
++#if defined(WITH_AV1_VIDEOTOOLBOX)
++	if (av1 && av1->unconverted)
++		return av1_vt_get_image(av1->vt);
++#endif
++	return nullptr;
++}
++
++BOOL freerdp_av1_context_convert_picture(WINPR_ATTR_UNUSED FREERDP_AV1_CONTEXT* av1,
++                                         WINPR_ATTR_UNUSED BYTE* pDstData,
++                                         WINPR_ATTR_UNUSED DWORD DstFormat,
++                                         WINPR_ATTR_UNUSED UINT32 nDstStep,
++                                         WINPR_ATTR_UNUSED const RECTANGLE_16* regionRects,
++                                         WINPR_ATTR_UNUSED UINT32 numRegionRects)
++{
++#if defined(WITH_AV1_VIDEOTOOLBOX)
++	if (av1 && av1->unconverted && pDstData)
++		return av1_convert_vt_picture(av1, pDstData, DstFormat, nDstStep, av1->yuvWidth,
++		                              av1->yuvHeight, regionRects, numRegionRects) == TRUE;
++#endif
++	return FALSE;
++}
++
++#if defined(WITH_DAV1D) || defined(WITH_LIBAOM)
++static void av1_software_decoded(FREERDP_AV1_CONTEXT* av1, BOOL picture)
++{
++	av1->lastDecode.status = picture ? FREERDP_DECODE_PICTURE : FREERDP_DECODE_NO_PICTURE;
++#if defined(WITH_AV1_VIDEOTOOLBOX)
++	/* until then the last one of VideoToolbox can still be converted */
++	if (picture)
++		av1->unconverted = false;
++#endif
++}
++#endif
++
+ BOOL freerdp_av1_context_get_last_decode(const FREERDP_AV1_CONTEXT* av1,
+                                          FREERDP_DECODE_RESULT* result)
+ {
+@@ -769,13 +833,16 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
+ 	if (av1->vt && av1->vtStream)
+ 	{
+ 		av1->lastDecode.backend = "VideoToolbox";
+-		AV1_VT_PICTURE pic = WINPR_C_ARRAY_INIT;
+-		const INT32 vrc = av1_vt_decode(av1->vt, pSrcData, SrcSize, &pic);
++		const INT32 vrc = av1_vt_decode(av1->vt, pSrcData, SrcSize);
+ 		if (vrc == TRUE)
+ 		{
+-			const INT32 crc = av1_convert_planar(av1, pic.i444, pic.planes, pic.strides, pic.width,
+-			                                     pic.height, pDstData, DstFormat, nDstStep,
+-			                                     nDstWidth, nDstHeight, regionRects, numRegionRect);
++			/* the caller converts what it needs, see freerdp_av1_context_get_picture */
++			av1->unconverted = av1->hwPicture && (av1_vt_get_image(av1->vt) != nullptr);
++			const INT32 crc =
++			    av1->unconverted
++			        ? TRUE
++			        : av1_convert_vt_picture(av1, pDstData, DstFormat, nDstStep, nDstWidth,
++			                                 nDstHeight, regionRects, numRegionRect);
+ 			if (crc >= 0)
+ 				av1->lastDecode.status = FREERDP_DECODE_PICTURE;
+ 			return crc;
+@@ -877,7 +944,7 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
+ 		picture = TRUE;
+ 	}
+ 
+-	av1->lastDecode.status = picture ? FREERDP_DECODE_PICTURE : FREERDP_DECODE_NO_PICTURE;
++	av1_software_decoded(av1, picture);
+ 	return TRUE;
+ #elif defined(WITH_LIBAOM)
+ 	BOOL picture = FALSE;
+@@ -964,7 +1031,7 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
+ 		picture = TRUE;
+ 	}
+ 
+-	av1->lastDecode.status = picture ? FREERDP_DECODE_PICTURE : FREERDP_DECODE_NO_PICTURE;
++	av1_software_decoded(av1, picture);
+ 	return TRUE;
+ #endif
+ }
+@@ -1023,6 +1090,7 @@ BOOL freerdp_av1_context_reset(FREERDP_AV1_CONTEXT* av1, UINT32 width, UINT32 he
+ 		}
+ 		else
+ 			av1_vt_reset(av1->vt);
++		av1->unconverted = false;
+ 		av1->vtStream = (av1->vt != nullptr);
+ #endif
+ #if defined(WITH_AV1_WEBCODECS)
+@@ -1260,4 +1328,19 @@ FREERDP_AV1_CONTEXT* freerdp_av1_context_new(BOOL Compressor)
+ 	ctx->log = WLog_Get(TAG);
+ 	return ctx;
+ }
++
++void* freerdp_av1_context_get_picture(WINPR_ATTR_UNUSED const FREERDP_AV1_CONTEXT* av1)
++{
++	return nullptr;
++}
++
++BOOL freerdp_av1_context_convert_picture(WINPR_ATTR_UNUSED FREERDP_AV1_CONTEXT* av1,
++                                         WINPR_ATTR_UNUSED BYTE* pDstData,
++                                         WINPR_ATTR_UNUSED DWORD DstFormat,
++                                         WINPR_ATTR_UNUSED UINT32 nDstStep,
++                                         WINPR_ATTR_UNUSED const RECTANGLE_16* regionRects,
++                                         WINPR_ATTR_UNUSED UINT32 numRegionRects)
++{
++	return FALSE;
++}
+ #endif
+diff --git a/libfreerdp/codec/av1_videotoolbox.c b/libfreerdp/codec/av1_videotoolbox.c
+index 2604e32..43db13c 100644
+--- a/libfreerdp/codec/av1_videotoolbox.c
++++ b/libfreerdp/codec/av1_videotoolbox.c
+@@ -60,16 +60,16 @@ struct S_AV1_VT
+ 	CMVideoFormatDescriptionRef format;
+ 	BYTE* seq; /* the sequence header OBU the session was made for */
+ 	size_t seqSize;
+-	BOOL i444;
+ 	BOOL decoded; /* a frame of the session's stream came out */
+ 
+ 	BYTE* sample; /* the temporal unit without temporal delimiters and padding */
+ 	size_t sampleCapacity;
+ 
+-	OSStatus outStatus;         /* of the last output callback */
+-	CVImageBufferRef pending;   /* the output of the last decode */
+-	CVPixelBufferRef handedOut; /* locked, its planes are in the caller's AV1_VT_PICTURE */
+-	BYTE* chroma[2];            /* Cb and Cr of a bi-planar picture, apart */
++	OSStatus outStatus;       /* of the last output callback */
++	CVImageBufferRef pending; /* the output of the last decode */
++	CVPixelBufferRef picture; /* the last picture */
++	BOOL locked;              /* the planes of picture are in the caller's AV1_VT_PICTURE */
++	BYTE* chroma[2];          /* Cb and Cr of a bi-planar picture, apart */
+ 	size_t chromaSize;
+ };
+ 
+@@ -252,22 +252,23 @@ static BOOL av1_vt_parse_sequence_header(const BYTE* p, size_t size, AV1_VT_SEQ*
+ 
+ static void av1_vt_release_picture(AV1_VT* vt)
+ {
+-	if (vt->handedOut)
+-	{
+-		CVPixelBufferUnlockBaseAddress(vt->handedOut, kCVPixelBufferLock_ReadOnly);
+-		CVPixelBufferRelease(vt->handedOut);
+-		vt->handedOut = nullptr;
+-	}
+-	if (vt->pending)
+-	{
+-		CVPixelBufferRelease(vt->pending);
+-		vt->pending = nullptr;
+-	}
++	if (vt->locked)
++		CVPixelBufferUnlockBaseAddress(vt->picture, kCVPixelBufferLock_ReadOnly);
++	CVPixelBufferRelease(vt->picture);
++	vt->picture = nullptr;
++	vt->locked = FALSE;
+ }
+ 
++static void av1_vt_release_pending(AV1_VT* vt)
++{
++	CVPixelBufferRelease(vt->pending);
++	vt->pending = nullptr;
++}
++
++/* The last picture stays, it doesn't depend on the session */
+ static void av1_vt_close(AV1_VT* vt)
+ {
+-	av1_vt_release_picture(vt);
++	av1_vt_release_pending(vt);
+ 	if (vt->session)
+ 	{
+ 		VTDecompressionSessionInvalidate(vt->session);
+@@ -370,8 +371,21 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
+ 		                          : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+ 	SInt32 pf = WINPR_ASSERTING_INT_CAST(SInt32, pixelFormat);
+ 	CFNumberRef pfNumber = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pf);
+-	CFDictionaryRef attributes =
+-	    pfNumber ? av1_vt_dictionary(kCVPixelBufferPixelFormatTypeKey, pfNumber) : nullptr;
++	CFDictionaryRef surface =
++	    CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
++	                       &kCFTypeDictionaryValueCallBacks);
++	CFDictionaryRef attributes = nullptr;
++	if (pfNumber && surface)
++	{
++		/* the last two let Metal read the pictures */
++		const void* keys[] = { kCVPixelBufferPixelFormatTypeKey,
++			                   kCVPixelBufferIOSurfacePropertiesKey,
++			                   kCVPixelBufferMetalCompatibilityKey };
++		const void* values[] = { pfNumber, surface, kCFBooleanTrue };
++		attributes = CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
++		                                &kCFTypeDictionaryKeyCallBacks,
++		                                &kCFTypeDictionaryValueCallBacks);
++	}
+ 	CFDictionaryRef specification = av1_vt_dictionary(
+ 	    kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder, kCFBooleanTrue);
+ 
+@@ -413,7 +427,6 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
+ 	}
+ 	memcpy(vt->seq, obu, obuSize);
+ 	vt->seqSize = obuSize;
+-	vt->i444 = i444;
+ 	WLog_Print(vt->log, WLOG_DEBUG,
+ 	           "VideoToolbox AV1 session: profile %" PRIu32 " level %" PRIu32 " %s %" PRIu32
+ 	           "x%" PRIu32 " %s range",
+@@ -426,6 +439,8 @@ out:
+ 		CFRelease(specification);
+ 	if (attributes)
+ 		CFRelease(attributes);
++	if (surface)
++		CFRelease(surface);
+ 	if (pfNumber)
+ 		CFRelease(pfNumber);
+ 	if (extensions)
+@@ -466,22 +481,39 @@ static BOOL av1_vt_reserve(AV1_VT* vt, size_t size)
+ 	return TRUE;
+ }
+ 
+-/* Hand the decoded picture to the caller: lock it, split a bi-planar CbCr plane. */
+-static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
++void* av1_vt_get_image(const AV1_VT* vt)
+ {
+-	CVPixelBufferRef buffer = vt->pending;
+-	vt->pending = nullptr;
+-	if (CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
++	WINPR_ASSERT(vt);
++	if (!vt->picture)
++		return nullptr;
++	switch (CVPixelBufferGetPixelFormatType(vt->picture))
+ 	{
+-		CVPixelBufferRelease(buffer);
+-		return -1;
++		case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
++		case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
++			return vt->picture;
++		default:
++			return nullptr;
+ 	}
+-	vt->handedOut = buffer;
++}
++
++/* Lock the last picture, split a bi-planar CbCr plane. */
++BOOL av1_vt_get_planes(AV1_VT* vt, AV1_VT_PICTURE* pic)
++{
++	WINPR_ASSERT(vt);
++	WINPR_ASSERT(pic);
++
++	CVPixelBufferRef buffer = vt->picture;
++	if (!buffer)
++		return FALSE;
++	if (!vt->locked &&
++	    (CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess))
++		return FALSE;
++	vt->locked = TRUE;
+ 
+ 	const size_t planes = CVPixelBufferGetPlaneCount(buffer);
+ 	pic->width = WINPR_ASSERTING_INT_CAST(UINT32, CVPixelBufferGetWidth(buffer));
+ 	pic->height = WINPR_ASSERTING_INT_CAST(UINT32, CVPixelBufferGetHeight(buffer));
+-	pic->i444 = vt->i444;
++	pic->i444 = CVPixelBufferGetWidthOfPlane(buffer, 1) == CVPixelBufferGetWidth(buffer);
+ 	pic->planes[0] = CVPixelBufferGetBaseAddressOfPlane(buffer, 0);
+ 	pic->strides[0] =
+ 	    WINPR_ASSERTING_INT_CAST(UINT32, CVPixelBufferGetBytesPerRowOfPlane(buffer, 0));
+@@ -499,7 +531,7 @@ static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
+ 	if (planes != 2)
+ 	{
+ 		WLog_Print(vt->log, WLOG_ERROR, "VideoToolbox picture with %" PRIuz " planes", planes);
+-		return -1;
++		return FALSE;
+ 	}
+ 
+ 	const size_t cw = CVPixelBufferGetWidthOfPlane(buffer, 1);
+@@ -507,7 +539,7 @@ static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
+ 	const size_t stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1);
+ 	const BYTE* cbcr = CVPixelBufferGetBaseAddressOfPlane(buffer, 1);
+ 	if (!cbcr || (stride < 2 * cw))
+-		return -1;
++		return FALSE;
+ 	if (cw * ch > vt->chromaSize)
+ 	{
+ 		for (size_t i = 0; i < 2; i++)
+@@ -517,7 +549,7 @@ static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
+ 		}
+ 		vt->chromaSize = (vt->chroma[0] && vt->chroma[1]) ? cw * ch : 0;
+ 		if (vt->chromaSize == 0)
+-			return -1;
++			return FALSE;
+ 	}
+ 	for (size_t y = 0; y < ch; y++)
+ 	{
+@@ -536,13 +568,10 @@ static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
+ 	return TRUE;
+ }
+ 
+-INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize, AV1_VT_PICTURE* pic)
++INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize)
+ {
+ 	WINPR_ASSERT(vt);
+ 	WINPR_ASSERT(pSrcData || (SrcSize == 0));
+-	WINPR_ASSERT(pic);
+-
+-	av1_vt_release_picture(vt);
+ 
+ 	/* First check the whole temporal unit, so that bad input changes nothing, and see whether
+ 	 * it carries a frame at all (a temporal unit may hold a sequence header only). */
+@@ -645,7 +674,7 @@ INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize, AV1_VT_PIC
+ 
+ 	if (status != noErr)
+ 	{
+-		av1_vt_release_picture(vt);
++		av1_vt_release_pending(vt);
+ 		if (!vt->decoded)
+ 		{
+ 			/* The first frame of the stream: a software decoder can take over from here. */
+@@ -662,13 +691,18 @@ INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize, AV1_VT_PIC
+ 	if (!vt->pending)
+ 		return FALSE;
+ 	vt->decoded = TRUE;
+-	return av1_vt_picture(vt, pic);
++	av1_vt_release_picture(vt);
++	vt->picture = vt->pending;
++	vt->pending = nullptr;
++	return TRUE;
+ }
+ 
+ void av1_vt_reset(AV1_VT* vt)
+ {
+-	if (vt)
+-		av1_vt_close(vt);
++	if (!vt)
++		return;
++	av1_vt_close(vt);
++	av1_vt_release_picture(vt);
+ }
+ 
+ AV1_VT* av1_vt_new(wLog* log)
+@@ -692,7 +726,7 @@ void av1_vt_free(AV1_VT* vt)
+ {
+ 	if (!vt)
+ 		return;
+-	av1_vt_close(vt);
++	av1_vt_reset(vt);
+ 	for (size_t i = 0; i < 2; i++)
+ 		winpr_aligned_free(vt->chroma[i]);
+ 	free(vt->sample);
+diff --git a/libfreerdp/codec/av1_videotoolbox.h b/libfreerdp/codec/av1_videotoolbox.h
+index 75bb057..40b5d81 100644
+--- a/libfreerdp/codec/av1_videotoolbox.h
++++ b/libfreerdp/codec/av1_videotoolbox.h
+@@ -25,7 +25,8 @@
+ 
+ typedef struct S_AV1_VT AV1_VT;
+ 
+-/** A decoded picture: 8 bit planar YUV, valid until the next call on the decoder. */
++/** A decoded picture: 8 bit planar YUV, valid until the next picture is decoded or the decoder is
++ * reset. */
+ typedef struct
+ {
+ 	const BYTE* planes[3];
+@@ -50,12 +51,19 @@ void av1_vt_reset(AV1_VT* vt);
+ 
+ /** Decode one temporal unit (low overhead bitstream format, as libaom writes it).
+  *
+- * @return TRUE and @p pic filled when a frame was shown, FALSE when none was,
++ * @return TRUE when a frame was shown, FALSE when none was (the last picture is kept),
+  *         AV1_VT_UNSUPPORTED when VideoToolbox can't decode this stream (no frame of it was
+  *         decoded, so a software decoder can start with the same temporal unit),
+  *         AV1_VT_INVALID for bad input (nothing changed), or another negative value when
+  *         VideoToolbox failed in the middle of the stream.
+  */
+-INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize, AV1_VT_PICTURE* pic);
++INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize);
++
++/** @return the last picture as a CVPixelBufferRef for the GPU, or nullptr when there is none or it
++ * isn't 4:2:0. The decoder owns it, until the next picture is decoded or the decoder is reset. */
++void* av1_vt_get_image(const AV1_VT* vt);
++
++/** Fill @p pic with the planes of the last picture. */
++BOOL av1_vt_get_planes(AV1_VT* vt, AV1_VT_PICTURE* pic);
+ 
+ #endif /* FREERDP_LIB_CODEC_AV1_VIDEOTOOLBOX_H */
+-- 
+2.55.0
+
