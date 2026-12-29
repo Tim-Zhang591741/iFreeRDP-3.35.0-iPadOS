@@ -29,7 +29,7 @@ index 0622e24..cd691ee 100644
               MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/iFreeRDP.plist.in
               MACOSX_BUNDLE_INFO_STRING "iFreeRDP"
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index 4cb3426..90312ca 100644
+index 4cb3426..e1f0d7d 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
 @@ -578,7 +578,7 @@
@@ -41,15 +41,6 @@ index 4cb3426..90312ca 100644
  	[_session_scrollview setContentSize:view_rect.size];
  	_has_cursor_view_position = NO;
  	_has_user_moved_cursor = NO;
-@@ -789,7 +789,7 @@
- 	}
- 
- 	size.width = (UINT32)MAX(200.0f, size.width) & ~1u;
--	size.height = (UINT32)MAX(200.0f, size.height) & ~1u;
-+	size.height = (UINT32)MAX(200.0f, size.height) & ~63u; // test only, see -[RDPSession connect]
- 
- 	return size;
- }
 @@ -1406,13 +1406,12 @@
  	    sessionFrame.size.width <= 0.0f || sessionFrame.size.height <= 0.0f)
  		return;
@@ -120,7 +111,7 @@ index 13921d5..480cde9 100644
  // initialize a new session with the given bookmark
  - (id)initWithBookmark:(ComputerBookmark *)bookmark;
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index 9373e91..74e1183 100644
+index 9373e91..0036238 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
 @@ -182,11 +182,11 @@ static void freeArguments(int argc, char **argv)
@@ -137,20 +128,7 @@ index 9373e91..74e1183 100644
  			goto out_free;
  
  	if (![_params boolForKey:@"perf_remotefx" with3GEnabled:connected_via_3g] &&
-@@ -359,6 +359,12 @@ out_free:
- 		(void)freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, w);
- 	}
- 
-+	// Test only: gnome-remote-desktop encodes multiples of 64 lines. For other heights it sends H.264
-+	// to a hidden surface and copies it, which is never drawn directly
-+	(void)freerdp_settings_set_uint32(
-+	    settings, FreeRDP_DesktopHeight,
-+	    freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) & ~63u);
-+
- 	[self performSelectorInBackground:@selector(runSession) withObject:nil];
- }
- 
-@@ -462,7 +468,11 @@ out_free:
+@@ -462,7 +462,11 @@ out_free:
  	if (![self viewDrawsPictures] || !CVPixelBufferGetIOSurface(picture) ||
  	    ((format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) &&
  	     (format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)))
@@ -748,7 +726,7 @@ index 518217c..aed45ab 100644
  		CVPixelBufferRelease(output.image);
  	if (sample)
 diff --git a/libfreerdp/gdi/gfx.c b/libfreerdp/gdi/gfx.c
-index 9360124..cb40402 100644
+index 9360124..25c590f 100644
 --- a/libfreerdp/gdi/gfx.c
 +++ b/libfreerdp/gdi/gfx.c
 @@ -63,6 +63,10 @@ static void gdi_report_decode(RdpgfxClientContext* context, UINT32 codecId, UINT
@@ -762,7 +740,99 @@ index 9360124..cb40402 100644
  WINPR_ATTR_NODISCARD
  static BOOL is_rect_valid(const RECTANGLE_16* rect, size_t width, size_t height)
  {
-@@ -1772,6 +1776,25 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
+@@ -399,6 +403,30 @@ static BOOL gdi_surface_convert_picture(gdiGfxSurface* surface, const RECTANGLE_
+ }
+ #endif
+ 
++/* Test only: gnome-remote-desktop sends H.264 to a hidden surface if the height is no multiple of 64,
++ * and copies all of it to the same place of the one on the screen. Draw its pictures there. */
++static gdiGfxSurface* test_target(RdpgfxClientContext* context, gdiGfxSurface* surface)
++{
++	UINT16 count = 0;
++	UINT16* ids = nullptr;
++	gdiGfxSurface* target = nullptr;
++	if (surface->outputMapped)
++		return surface;
++	if ((surface->pictureCodec != RDPGFX_CODECID_AVC420) || surface->windowMapped ||
++	    (context->GetSurfaceIds(context, &ids, &count) != CHANNEL_RC_OK))
++		return nullptr;
++	for (UINT32 x = 0; !target && (x < count); x++)
++	{
++		gdiGfxSurface* other = (gdiGfxSurface*)context->GetSurfaceData(context, ids[x]);
++		if (other && other->outputMapped && (other->mappedWidth == surface->mappedWidth) &&
++		    (other->mappedHeight < surface->mappedHeight) &&
++		    (surface->mappedHeight - other->mappedHeight < 64))
++			target = other;
++	}
++	free(ids);
++	return target;
++}
++
+ /* Bring the data of a surface up to date where the client draws its last picture
+  * (pcRdpgfxVideoPicture), before anything else uses the data. The last picture contains all of
+  * pictureRegion: only pictures of one decoder were drawn since the region was empty, and each one
+@@ -417,6 +445,17 @@ static void gdi_surface_settle(RdpgfxClientContext* context, gdiGfxSurface* surf
+ 	if (!gdi_surface_convert_picture(surface, rects, count))
+ 		WLog_WARN(TAG, "failed to convert the last picture of surface %" PRIu16,
+ 		          surface->surfaceId);
++	gdiGfxSurface* target = test_target(context, surface);
++	for (UINT32 x = 0; target && (target != surface) && (x < count); x++)
++	{
++		const RECTANGLE_16* rect = &rects[x];
++		if (!freerdp_image_copy(target->data, target->format, target->scanline, rect->left,
++		                        rect->top, rect->right - rect->left, rect->bottom - rect->top,
++		                        surface->data, surface->format, surface->scanline, rect->left,
++		                        rect->top, nullptr, FREERDP_FLIP_NONE) ||
++		    !gdi_surface_invalidate_rect(target, rect))
++			WLog_WARN(TAG, "test: failed to copy the last picture");
++	}
+ 	region16_clear(&surface->pictureRegion);
+ 	if (context->VideoPicture)
+ 		(void)context->VideoPicture(context, nullptr, 0, 0, nullptr, 0);
+@@ -433,10 +472,11 @@ static UINT gdi_surface_release_output(RdpgfxClientContext* context, gdiGfxSurfa
+ 	if (region16_is_empty(&surface->pictureRegion))
+ 		return CHANNEL_RC_OK;
+ 
++	gdiGfxSurface* target = test_target(context, surface);
+ 	gdi_surface_settle(context, surface);
+-	if (!surface->outputMapped)
++	if (!target)
+ 		return CHANNEL_RC_OK;
+-	return gdi_OutputUpdate((rdpGdi*)context->custom, surface);
++	return gdi_OutputUpdate((rdpGdi*)context->custom, target);
+ }
+ 
+ WINPR_ATTR_NODISCARD
+@@ -472,9 +512,9 @@ static BOOL gdi_surface_show_picture(RdpgfxClientContext* context, gdiGfxSurface
+ 	WINPR_ASSERT(surface);
+ 	WINPR_ASSERT(meta);
+ 
+-	if (!context->VideoPicture || !surface->outputMapped ||
+-	    (surface->outputTargetWidth != surface->mappedWidth) ||
+-	    (surface->outputTargetHeight != surface->mappedHeight))
++	const gdiGfxSurface* target = test_target(context, surface);
++	if (!context->VideoPicture || !target || (target->outputTargetWidth != target->mappedWidth) ||
++	    (target->outputTargetHeight != target->mappedHeight))
+ 		return FALSE;
+ 
+ 	if (gdi_release_output(context, surface) != CHANNEL_RC_OK)
+@@ -482,12 +522,14 @@ static BOOL gdi_surface_show_picture(RdpgfxClientContext* context, gdiGfxSurface
+ 
+ 	for (UINT32 x = 0; x < meta->numRegionRects; x++)
+ 	{
++		if (!is_rect_valid(&meta->regionRects[x], target->mappedWidth, target->mappedHeight))
++			return FALSE;
+ 		if (!region16_union_rect(&surface->pictureRegion, &surface->pictureRegion,
+ 		                         &meta->regionRects[x]) ||
+ 		    (region16_n_rects(&surface->pictureRegion) > GDI_GFX_MAX_INVALID_RECTS))
+ 			return FALSE;
+ 	}
+-	return context->VideoPicture(context, picture, surface->outputOriginX, surface->outputOriginY,
++	return context->VideoPicture(context, picture, target->outputOriginX, target->outputOriginY,
+ 	                             meta->regionRects, meta->numRegionRects);
+ }
+ 
+@@ -1772,6 +1814,25 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
  			break;
  	}
  
@@ -788,3 +858,18 @@ index 9360124..cb40402 100644
  	LeaveCriticalSection(&context->mux);
  	return status;
  }
+@@ -2066,6 +2127,14 @@ static UINT gdi_SurfaceToSurface(RdpgfxClientContext* context,
+ 	if (!surfaceSrc || !surfaceDst)
+ 		goto fail;
+ 
++	if (!surfaceSrc->outputMapped && !region16_is_empty(&surfaceSrc->pictureRegion) &&
++	    (test_target(context, surfaceSrc) == surfaceDst) && (surfaceToSurface->destPtsCount == 1) &&
++	    (surfaceToSurface->destPts[0].x == rectSrc->left) &&
++	    (surfaceToSurface->destPts[0].y == rectSrc->top))
++	{
++		LeaveCriticalSection(&context->mux);
++		return CHANNEL_RC_OK; /* test only: the picture is on the screen already */
++	}
+ 	gdi_surface_settle(context, surfaceSrc);
+ 	gdi_surface_settle(context, surfaceDst);
+ 

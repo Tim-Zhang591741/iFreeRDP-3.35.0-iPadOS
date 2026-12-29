@@ -7948,7 +7948,7 @@ index dd9cff2..a5931b3 100644
  
  	// dummy text field used to display the keyboard
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index e16ddee..90312ca 100644
+index e16ddee..e1f0d7d 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
 @@ -10,16 +10,13 @@
@@ -8044,15 +8044,6 @@ index e16ddee..90312ca 100644
  - (void)session:(RDPSession *)session didSetRemoteCursor:(RDPCursor *)cursor
  {
  	(void)session;
-@@ -798,7 +789,7 @@
- 	}
- 
- 	size.width = (UINT32)MAX(200.0f, size.width) & ~1u;
--	size.height = (UINT32)MAX(200.0f, size.height) & ~1u;
-+	size.height = (UINT32)MAX(200.0f, size.height) & ~63u; // test only, see -[RDPSession connect]
- 
- 	return size;
- }
 @@ -890,6 +881,12 @@
  	[[RDPKeyboard getSharedRDPKeyboard] sendTabKeyStroke];
  }
@@ -8478,7 +8469,7 @@ index f49df81..480cde9 100644
  - (void)setRemoteCursor:(RDPCursor *)cursor;
  - (void)setRemoteCursorPositionValue:(NSValue *)positionValue;
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index 44048ef..74e1183 100644
+index 44048ef..0036238 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
 @@ -12,6 +12,8 @@
@@ -8564,20 +8555,7 @@ index 44048ef..74e1183 100644
  	[super dealloc];
  }
  
-@@ -332,6 +359,12 @@ out_free:
- 		(void)freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, w);
- 	}
- 
-+	// Test only: gnome-remote-desktop encodes multiples of 64 lines. For other heights it sends H.264
-+	// to a hidden surface and copies it, which is never drawn directly
-+	(void)freerdp_settings_set_uint32(
-+	    settings, FreeRDP_DesktopHeight,
-+	    freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) & ~63u);
-+
- 	[self performSelectorInBackground:@selector(runSession) withObject:nil];
- }
- 
-@@ -426,6 +459,98 @@ out_free:
+@@ -426,6 +453,98 @@ out_free:
  		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
  }
  
@@ -8676,7 +8654,7 @@ index 44048ef..74e1183 100644
  - (void)setRemoteCursor:(RDPCursor *)cursor
  {
  	if ([[self delegate] respondsToSelector:@selector(session:didSetRemoteCursor:)])
-@@ -459,6 +584,37 @@ out_free:
+@@ -459,6 +578,37 @@ out_free:
  #pragma mark -
  #pragma mark interface functions
  
@@ -8714,7 +8692,7 @@ index 44048ef..74e1183 100644
  - (UIImage *)getScreenshotWithSize:(CGSize)size
  {
  	NSAssert([self mfi]->bitmap_context != nil,
-@@ -469,6 +625,7 @@ out_free:
+@@ -469,6 +619,7 @@ out_free:
  	CGContextScaleCTM(UIGraphicsGetCurrentContext(), 1.0, -1.0);
  	CGContextDrawImage(UIGraphicsGetCurrentContext(), CGRectMake(0, 0, size.width, size.height),
  	                   cgImage);
@@ -8722,7 +8700,7 @@ index 44048ef..74e1183 100644
  	UIImage *viewImage = UIGraphicsGetImageFromCurrentImageContext();
  	UIGraphicsEndImageContext();
  	CGImageRelease(cgImage);
-@@ -598,6 +755,12 @@ out_free:
+@@ -598,6 +749,12 @@ out_free:
  		[[self delegate] sessionBitmapContextDidChange:self];
  }
  
@@ -16023,7 +16001,7 @@ index eff1422..9f85115 100644
  	return hash;
  }
 diff --git a/libfreerdp/gdi/gfx.c b/libfreerdp/gdi/gfx.c
-index e15e19e..cb40402 100644
+index e15e19e..25c590f 100644
 --- a/libfreerdp/gdi/gfx.c
 +++ b/libfreerdp/gdi/gfx.c
 @@ -63,6 +63,10 @@ static void gdi_report_decode(RdpgfxClientContext* context, UINT32 codecId, UINT
@@ -16074,7 +16052,7 @@ index e15e19e..cb40402 100644
  	}
  
  	free(pSurfaceIds);
-@@ -345,6 +365,180 @@ fail:
+@@ -345,6 +365,218 @@ fail:
  	return rc;
  }
  
@@ -16116,6 +16094,30 @@ index e15e19e..cb40402 100644
 +}
 +#endif
 +
++/* Test only: gnome-remote-desktop sends H.264 to a hidden surface if the height is no multiple of 64,
++ * and copies all of it to the same place of the one on the screen. Draw its pictures there. */
++static gdiGfxSurface* test_target(RdpgfxClientContext* context, gdiGfxSurface* surface)
++{
++	UINT16 count = 0;
++	UINT16* ids = nullptr;
++	gdiGfxSurface* target = nullptr;
++	if (surface->outputMapped)
++		return surface;
++	if ((surface->pictureCodec != RDPGFX_CODECID_AVC420) || surface->windowMapped ||
++	    (context->GetSurfaceIds(context, &ids, &count) != CHANNEL_RC_OK))
++		return nullptr;
++	for (UINT32 x = 0; !target && (x < count); x++)
++	{
++		gdiGfxSurface* other = (gdiGfxSurface*)context->GetSurfaceData(context, ids[x]);
++		if (other && other->outputMapped && (other->mappedWidth == surface->mappedWidth) &&
++		    (other->mappedHeight < surface->mappedHeight) &&
++		    (surface->mappedHeight - other->mappedHeight < 64))
++			target = other;
++	}
++	free(ids);
++	return target;
++}
++
 +/* Bring the data of a surface up to date where the client draws its last picture
 + * (pcRdpgfxVideoPicture), before anything else uses the data. The last picture contains all of
 + * pictureRegion: only pictures of one decoder were drawn since the region was empty, and each one
@@ -16134,6 +16136,17 @@ index e15e19e..cb40402 100644
 +	if (!gdi_surface_convert_picture(surface, rects, count))
 +		WLog_WARN(TAG, "failed to convert the last picture of surface %" PRIu16,
 +		          surface->surfaceId);
++	gdiGfxSurface* target = test_target(context, surface);
++	for (UINT32 x = 0; target && (target != surface) && (x < count); x++)
++	{
++		const RECTANGLE_16* rect = &rects[x];
++		if (!freerdp_image_copy(target->data, target->format, target->scanline, rect->left,
++		                        rect->top, rect->right - rect->left, rect->bottom - rect->top,
++		                        surface->data, surface->format, surface->scanline, rect->left,
++		                        rect->top, nullptr, FREERDP_FLIP_NONE) ||
++		    !gdi_surface_invalidate_rect(target, rect))
++			WLog_WARN(TAG, "test: failed to copy the last picture");
++	}
 +	region16_clear(&surface->pictureRegion);
 +	if (context->VideoPicture)
 +		(void)context->VideoPicture(context, nullptr, 0, 0, nullptr, 0);
@@ -16150,10 +16163,11 @@ index e15e19e..cb40402 100644
 +	if (region16_is_empty(&surface->pictureRegion))
 +		return CHANNEL_RC_OK;
 +
++	gdiGfxSurface* target = test_target(context, surface);
 +	gdi_surface_settle(context, surface);
-+	if (!surface->outputMapped)
++	if (!target)
 +		return CHANNEL_RC_OK;
-+	return gdi_OutputUpdate((rdpGdi*)context->custom, surface);
++	return gdi_OutputUpdate((rdpGdi*)context->custom, target);
 +}
 +
 +WINPR_ATTR_NODISCARD
@@ -16189,9 +16203,9 @@ index e15e19e..cb40402 100644
 +	WINPR_ASSERT(surface);
 +	WINPR_ASSERT(meta);
 +
-+	if (!context->VideoPicture || !surface->outputMapped ||
-+	    (surface->outputTargetWidth != surface->mappedWidth) ||
-+	    (surface->outputTargetHeight != surface->mappedHeight))
++	const gdiGfxSurface* target = test_target(context, surface);
++	if (!context->VideoPicture || !target || (target->outputTargetWidth != target->mappedWidth) ||
++	    (target->outputTargetHeight != target->mappedHeight))
 +		return FALSE;
 +
 +	if (gdi_release_output(context, surface) != CHANNEL_RC_OK)
@@ -16199,12 +16213,14 @@ index e15e19e..cb40402 100644
 +
 +	for (UINT32 x = 0; x < meta->numRegionRects; x++)
 +	{
++		if (!is_rect_valid(&meta->regionRects[x], target->mappedWidth, target->mappedHeight))
++			return FALSE;
 +		if (!region16_union_rect(&surface->pictureRegion, &surface->pictureRegion,
 +		                         &meta->regionRects[x]) ||
 +		    (region16_n_rects(&surface->pictureRegion) > GDI_GFX_MAX_INVALID_RECTS))
 +			return FALSE;
 +	}
-+	return context->VideoPicture(context, picture, surface->outputOriginX, surface->outputOriginY,
++	return context->VideoPicture(context, picture, target->outputOriginX, target->outputOriginY,
 +	                             meta->regionRects, meta->numRegionRects);
 +}
 +
@@ -16255,7 +16271,7 @@ index e15e19e..cb40402 100644
  WINPR_ATTR_NODISCARD
  static UINT gdi_WindowUpdate(RdpgfxClientContext* context, gdiGfxSurface* surface)
  {
-@@ -554,6 +748,10 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -554,6 +786,10 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
  			return ERROR_NOT_ENOUGH_MEMORY;
  		}
  
@@ -16266,7 +16282,7 @@ index e15e19e..cb40402 100644
  		if (!freerdp_av1_context_reset(surface->av1, surface->width, surface->height))
  			return ERROR_INTERNAL_ERROR;
  	}
-@@ -570,6 +768,7 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -570,6 +806,7 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
  		return ERROR_INTERNAL_ERROR;
  
  	meta = &(bs->meta);
@@ -16274,7 +16290,7 @@ index e15e19e..cb40402 100644
  	const UINT64 startNS = winpr_GetTickCount64NS();
  	rc = freerdp_av1_decompress(surface->av1, bs->data, bs->length, surface->data, surface->format,
  	                            surface->scanline, surface->width, surface->height,
-@@ -583,11 +782,10 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -583,11 +820,10 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
  		return CHANNEL_RC_OK;
  	}
  
@@ -16290,7 +16306,7 @@ index e15e19e..cb40402 100644
  
  	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
  	                      meta->numRegionRects, meta->regionRects);
-@@ -899,9 +1097,13 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -899,9 +1135,13 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
  			return ERROR_NOT_ENOUGH_MEMORY;
  		}
  
@@ -16307,7 +16323,7 @@ index e15e19e..cb40402 100644
  			return ERROR_INTERNAL_ERROR;
  
  		if (!h264_context_reset(surface->h264, surface->width, surface->height))
-@@ -920,6 +1122,7 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -920,6 +1160,7 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
  		return ERROR_INTERNAL_ERROR;
  
  	meta = &(bs->meta);
@@ -16315,7 +16331,7 @@ index e15e19e..cb40402 100644
  	const UINT64 startNS = winpr_GetTickCount64NS();
  	rc = avc420_decompress(surface->h264, bs->data, bs->length, surface->data, surface->format,
  	                       surface->scanline, surface->width, surface->height, meta->regionRects,
-@@ -933,11 +1136,10 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -933,11 +1174,10 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
  		return CHANNEL_RC_OK;
  	}
  
@@ -16331,7 +16347,7 @@ index e15e19e..cb40402 100644
  
  	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
  	                      meta->numRegionRects, meta->regionRects);
-@@ -986,9 +1188,9 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -986,9 +1226,9 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
  			return ERROR_NOT_ENOUGH_MEMORY;
  		}
  
@@ -16344,7 +16360,7 @@ index e15e19e..cb40402 100644
  			return ERROR_INTERNAL_ERROR;
  
  		if (!freerdp_hevc_context_reset(surface->hevc, surface->width, surface->height))
-@@ -1094,9 +1296,9 @@ static UINT gdi_SurfaceCommand_AVC444(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -1094,9 +1334,9 @@ static UINT gdi_SurfaceCommand_AVC444(rdpGdi* gdi, RdpgfxClientContext* context,
  			return ERROR_NOT_ENOUGH_MEMORY;
  		}
  
@@ -16357,7 +16373,7 @@ index e15e19e..cb40402 100644
  			return ERROR_INTERNAL_ERROR;
  		if (!h264_context_reset(surface->h264, surface->width, surface->height))
  			return ERROR_INTERNAL_ERROR;
-@@ -1489,6 +1691,12 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
+@@ -1489,6 +1729,12 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
  	dump_cmd(cmd, gdi->frameId);
  #endif
  
@@ -16370,7 +16386,7 @@ index e15e19e..cb40402 100644
  	switch (codecId)
  	{
  		case RDPGFX_CODECID_UNCOMPRESSED:
-@@ -1568,6 +1776,25 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
+@@ -1568,6 +1814,25 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
  			break;
  	}
  
@@ -16396,7 +16412,7 @@ index e15e19e..cb40402 100644
  	LeaveCriticalSection(&context->mux);
  	return status;
  }
-@@ -1671,6 +1898,7 @@ static UINT gdi_CreateSurface(RdpgfxClientContext* context,
+@@ -1671,6 +1936,7 @@ static UINT gdi_CreateSurface(RdpgfxClientContext* context,
  	for (UINT64 y = 0; y < surface->height; y++)
  		memset(&surface->data[surface->scanline * y], 0xFF, surface->scanline);
  	region16_init(&surface->invalidRegion);
@@ -16404,7 +16420,7 @@ index e15e19e..cb40402 100644
  
  	WINPR_ASSERT(context->SetSurfaceData);
  	rc = context->SetSurfaceData(context, surface->surfaceId, (void*)surface);
-@@ -1703,6 +1931,10 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
+@@ -1703,6 +1969,10 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
  			rc = IFCALLRESULT(CHANNEL_RC_OK, context->UnmapWindowForSurface, context,
  			                  surface->windowId);
  
@@ -16415,7 +16431,7 @@ index e15e19e..cb40402 100644
  #ifdef WITH_GFX_H264
  		h264_context_free(surface->h264);
  #if defined(WITH_GFX_AZURE)
-@@ -1716,6 +1948,7 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
+@@ -1716,6 +1986,7 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
  		freerdp_av2_context_free(surface->av2);
  #endif
  		region16_uninit(&surface->invalidRegion);
@@ -16423,7 +16439,7 @@ index e15e19e..cb40402 100644
  		codecs = surface->codecs;
  		winpr_aligned_free(surface->data);
  		free(surface);
-@@ -1778,6 +2011,8 @@ static UINT gdi_SolidFill(RdpgfxClientContext* context, const RDPGFX_SOLID_FILL_
+@@ -1778,6 +2049,8 @@ static UINT gdi_SolidFill(RdpgfxClientContext* context, const RDPGFX_SOLID_FILL_
  	if (!surface)
  		goto fail;
  
@@ -16432,17 +16448,25 @@ index e15e19e..cb40402 100644
  	{
  		const BYTE b = solidFill->fillPixel.B;
  		const BYTE g = solidFill->fillPixel.G;
-@@ -1854,6 +2089,9 @@ static UINT gdi_SurfaceToSurface(RdpgfxClientContext* context,
+@@ -1854,6 +2127,17 @@ static UINT gdi_SurfaceToSurface(RdpgfxClientContext* context,
  	if (!surfaceSrc || !surfaceDst)
  		goto fail;
  
++	if (!surfaceSrc->outputMapped && !region16_is_empty(&surfaceSrc->pictureRegion) &&
++	    (test_target(context, surfaceSrc) == surfaceDst) && (surfaceToSurface->destPtsCount == 1) &&
++	    (surfaceToSurface->destPts[0].x == rectSrc->left) &&
++	    (surfaceToSurface->destPts[0].y == rectSrc->top))
++	{
++		LeaveCriticalSection(&context->mux);
++		return CHANNEL_RC_OK; /* test only: the picture is on the screen already */
++	}
 +	gdi_surface_settle(context, surfaceSrc);
 +	gdi_surface_settle(context, surfaceDst);
 +
  	if (!is_rect_valid(rectSrc, surfaceSrc->width, surfaceSrc->height))
  		goto fail;
  
-@@ -1956,6 +2194,8 @@ static UINT gdi_SurfaceToCache(RdpgfxClientContext* context,
+@@ -1956,6 +2240,8 @@ static UINT gdi_SurfaceToCache(RdpgfxClientContext* context,
  	if (!surface)
  		goto fail;
  
@@ -16451,7 +16475,7 @@ index e15e19e..cb40402 100644
  	if (!is_rect_valid(rect, surface->width, surface->height))
  		goto fail;
  
-@@ -1988,7 +2228,11 @@ fail:
+@@ -1988,7 +2274,11 @@ fail:
  	if (rc != CHANNEL_RC_OK)
  		gdi_GfxCacheEntryFree(cacheEntry);
  	LeaveCriticalSection(&context->mux);
@@ -16464,7 +16488,7 @@ index e15e19e..cb40402 100644
  }
  
  /**
-@@ -2017,6 +2261,8 @@ static UINT gdi_CacheToSurface(RdpgfxClientContext* context,
+@@ -2017,6 +2307,8 @@ static UINT gdi_CacheToSurface(RdpgfxClientContext* context,
  	if (!surface || !cacheEntry)
  		goto fail;
  
@@ -16473,7 +16497,7 @@ index e15e19e..cb40402 100644
  	for (UINT16 index = 0; index < cacheToSurface->destPtsCount; index++)
  	{
  		const RDPGFX_POINT16* destPt = &cacheToSurface->destPts[index];
-@@ -2229,6 +2475,10 @@ static UINT gdi_MapSurfaceToOutput(RdpgfxClientContext* context,
+@@ -2229,6 +2521,10 @@ static UINT gdi_MapSurfaceToOutput(RdpgfxClientContext* context,
  		goto fail;
  	}
  
@@ -16484,7 +16508,7 @@ index e15e19e..cb40402 100644
  	surface->outputMapped = TRUE;
  	surface->outputOriginX = surfaceToOutput->outputOriginX;
  	surface->outputOriginY = surfaceToOutput->outputOriginY;
-@@ -2262,6 +2512,10 @@ gdi_MapSurfaceToScaledOutput(RdpgfxClientContext* context,
+@@ -2262,6 +2558,10 @@ gdi_MapSurfaceToScaledOutput(RdpgfxClientContext* context,
  		goto fail;
  	}
  
