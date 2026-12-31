@@ -47,7 +47,7 @@ In another app or with the screen locked, the session goes on for up to 10 minut
 
 **Play Sound**, off by default in the performance settings of a bookmark, plays the sound of the remote desktop on the iPad. The sound is not compressed and takes about 190 KB/s while something plays. It follows the volume of the computer, whose own speakers stay on.
 
-The app keeps about 10 ms of sound in reserve. When more piles up, it skips a little once every 10 seconds instead of staying behind. A matching server sends sound as soon as it is there and at 48 kHz, so that nothing is resampled on the way. Bluetooth headphones add their own delay.
+The app starts with about 10 ms of sound in reserve. After a pause of the network it keeps as much as that pause took, so that the next one is not heard. When the reserve was not needed for 30 seconds, the app plays 0.3 % faster, or 1 % if it is large, until it is small again. The last line of the first part of Stats shows the reserve, how often the sound stopped and the current change of speed. A matching server sends sound as soon as it is there and at 48 kHz, so that nothing is resampled on the way. Bluetooth headphones add their own delay.
 
 To roll back, install an older build over the current one: V7 is commit `4eeec3f`, V6.6 is commit `661e3ae`, V6.5 is commit `d41e106`, V6.4 is commit `901f2f0`, V6.1 is commit `4f328cb`, V5.2 is commit `34cc00f`, V4 is `d07ae90`, V2 is commit `2e8e9de`, the first native-touch build is `771d57a`.
 

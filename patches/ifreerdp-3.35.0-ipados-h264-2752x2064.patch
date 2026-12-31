@@ -589,10 +589,10 @@ index 7dfca83..0000000
 -}
 diff --git a/channels/rdpsnd/client/ios/rdpsnd_ios.m b/channels/rdpsnd/client/ios/rdpsnd_ios.m
 new file mode 100644
-index 0000000..cbb72f1
+index 0000000..f76f8c2
 --- /dev/null
 +++ b/channels/rdpsnd/client/ios/rdpsnd_ios.m
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,356 @@
 +/**
 + * FreeRDP: A Remote Desktop Protocol Implementation
 + * Audio Output Virtual Channel
@@ -625,6 +625,7 @@ index 0000000..cbb72f1
 +#import <AVFoundation/AVFoundation.h>
 +
 +#include <inttypes.h>
++#include <math.h>
 +#include <stdatomic.h>
 +
 +#include "rdpsnd_main.h"
@@ -659,6 +660,11 @@ index 0000000..cbb72f1
 +	size_t idle; /* frames */
 +} rdpsndIOSPlugin;
 +
++/* For rdpsnd_ios_get_stats */
++static atomic_uint stats_reserve;
++static atomic_uint stats_cuts;
++static atomic_int stats_speed;
++
 +#define THIS(__ptr) ((rdpsndIOSPlugin *)__ptr)
 +
 +static OSStatus rdpsnd_ios_render_cb(void *inRefCon,
@@ -678,6 +684,10 @@ index 0000000..cbb72f1
 +	                                  target->mData, frames);
 +	TPCircularBufferConsume(&p->buffer, (int32_t)(used * p->frame_size));
 +
++	atomic_store(&stats_reserve, (unsigned int)(1000 * p->render.left / p->render.rate));
++	atomic_store(&stats_cuts, p->render.cuts);
++	atomic_store(&stats_speed, p->render.playing ? (int)lrint(1000 * p->render.speed) : 0);
++
 +	p->idle = p->render.playing ? 0 : p->idle + frames;
 +	if (p->idle >= IDLE_SECONDS * p->render.rate)
 +	{
@@ -689,6 +699,13 @@ index 0000000..cbb72f1
 +	/* The last step, so that the next sound notices if the output has just stopped */
 +	atomic_fetch_add(&p->renders, 1);
 +	return noErr;
++}
++
++void rdpsnd_ios_get_stats(RDPSND_IOS_STATS *stats)
++{
++	stats->reserveMs = atomic_load(&stats_reserve);
++	stats->cuts = atomic_load(&stats_cuts);
++	stats->speed = atomic_load(&stats_speed);
 +}
 +
 +static BOOL rdpsnd_ios_format_supported(rdpsndDevicePlugin *__unused device,
@@ -934,10 +951,10 @@ index 0000000..cbb72f1
 +}
 diff --git a/channels/rdpsnd/client/ios/rdpsnd_ios_render.c b/channels/rdpsnd/client/ios/rdpsnd_ios_render.c
 new file mode 100644
-index 0000000..2df4066
+index 0000000..8378295
 --- /dev/null
 +++ b/channels/rdpsnd/client/ios/rdpsnd_ios_render.c
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,210 @@
 +/**
 + * FreeRDP: A Remote Desktop Protocol Implementation
 + * Output of received sound with little delay
@@ -957,20 +974,102 @@ index 0000000..2df4066
 +
 +#include "rdpsnd_ios_render.h"
 +
++#include <math.h>
 +#include <string.h>
 +
-+/* in ms. What is left over changes by a whole packet, 5.3 ms, when the clocks of both sides drift
-+ * apart, so more than that has to be kept. */
-+#ifndef START
-+#define START 10     /* waits when the sound begins, on top of what is played at once */
-+#define LOW 6        /* repeat if there was less left over once */
-+#define KEEP 7       /* left over after skipping */
-+#define HIGH 13      /* skip if there was always more left over */
-+#define PERIOD 10000 /* covers the pause that BBR makes every 10 s */
-+#endif
-+#define FIRST_PERIOD 1000 /* when the sound begins */
-+#define REPEAT 2
++/* In ms. After a pause, what arrived late stays as a reserve for the next one, see RENDER_SECONDS.
++ * What is left over changes by a whole packet, 5.3 ms, when the clocks of both sides drift apart. */
++#define START 10 /* waits when the sound begins, on top of what is played at once */
++#define LOW 6    /* slower if there was less left over */
++#define KEEP 7   /* faster until this is left over */
++#define HIGH 13  /* faster if there was always more left over */
++#define LARGE 100
++#define MOST 300
 +#define RAMP 1
++
++/* A change of 0.3 % is 5 cents, hardly anyone hears that */
++#define SLIGHTLY 0.003
++#define CLEARLY 0.01
++
++#define HALF (RENDER_TAPS / 2)
++
++/* Called once per second */
++static double choose_speed(RdpsndRender* render)
++{
++	const size_t ms = render->rate / 1000;
++	const size_t now = render->least[0];
++	size_t least = SIZE_MAX;
++	double speed = 0;
++
++	for (size_t i = 0; i < RENDER_SECONDS; i++)
++	{
++		if (render->least[i] < least)
++			least = render->least[i];
++	}
++
++	if ((least > (KEEP + LARGE) * ms) || (now > MOST * ms))
++		speed = CLEARLY;
++	else if (least > ((render->speed > 0) ? KEEP : HIGH) * ms)
++		speed = SLIGHTLY;
++	else if ((now < START * ms) && ((least < LOW * ms) || (render->speed < 0)))
++		speed = -SLIGHTLY;
++
++	/* What was left over earlier would have been less, or more, at this speed */
++	const double change = speed * (double)render->rate;
++	for (size_t i = 0; i < RENDER_SECONDS; i++)
++	{
++		if (render->least[i] != SIZE_MAX)
++			render->least[i] = (size_t)fmax(0, (double)render->least[i] - change);
++	}
++	memmove(&render->least[1], render->least, (RENDER_SECONDS - 1) * sizeof(size_t));
++	render->least[0] = SIZE_MAX;
++	return speed;
++}
++
++/* Windowed sinc. Returns how many frames of the input are used up. */
++static size_t resample(RdpsndRender* render, const int16_t* input, int16_t* out, size_t frames,
++                       double end)
++{
++	const size_t channels = render->channels;
++	const double step = (end - render->position) / (double)frames;
++
++	for (size_t i = 0; i < frames; i++)
++	{
++		const double position = render->position + step * (double)i;
++		const ptrdiff_t first = (ptrdiff_t)position - (HALF - 1);
++		double sum[RENDER_MAX_CHANNELS] = { 0 };
++		double total = 0;
++
++		for (ptrdiff_t k = first; k < first + RENDER_TAPS; k++)
++		{
++			const double x = M_PI * ((double)k - position);
++			const double weight =
++			    (fabs(x) < 1e-9) ? 1 : sin(x) / x * (0.5 + 0.5 * cos(x / HALF));
++			const int16_t* frame = (k < 0) ? &render->before[(k + HALF) * (ptrdiff_t)channels]
++			                               : &input[k * (ptrdiff_t)channels];
++			for (size_t c = 0; c < channels; c++)
++				sum[c] += weight * frame[c];
++			total += weight;
++		}
++		for (size_t c = 0; c < channels; c++)
++			out[i * channels + c] =
++			    (int16_t)lrint(fmin(INT16_MAX, fmax(INT16_MIN, sum[c] / total)));
++	}
++
++	render->position = end - floor(end);
++	return (size_t)end;
++}
++
++/* Keeps the last frames that are used up, the filter needs them again */
++static void remember(RdpsndRender* render, const int16_t* input, size_t used)
++{
++	const size_t size = render->channels * sizeof(int16_t);
++	const size_t count = (used < HALF) ? used : HALF;
++
++	memmove(render->before, &render->before[count * render->channels], (HALF - count) * size);
++	memcpy(&render->before[(HALF - count) * render->channels],
++	       &input[(used - count) * render->channels], count * size);
++}
 +
 +size_t rdpsnd_render(RdpsndRender* render, const int16_t* input, size_t available, int16_t* out,
 +                     size_t frames)
@@ -980,50 +1079,51 @@ index 0000000..2df4066
 +
 +	if (!render->playing)
 +	{
++		render->left = 0;
 +		if (available < frames + START * ms)
 +		{
 +			memset(out, 0, frames * channels * sizeof(int16_t));
 +			return 0;
 +		}
 +		render->playing = true;
-+		render->least = SIZE_MAX;
-+		/* The hardware takes a while to start, don't stay that far behind for long */
-+		render->period = render->cut ? 0 : (PERIOD - FIRST_PERIOD) * ms;
-+	}
-+
-+	size_t skip = 0;
-+	size_t repeat = 0;
-+	if (render->period >= PERIOD * ms)
-+	{
-+		if (render->least > HIGH * ms)
-+			skip = render->least - KEEP * ms;
-+		else if ((render->least < LOW * ms) && (frames > 2 * REPEAT * ms))
-+			repeat = REPEAT * ms;
-+		render->least = SIZE_MAX;
++		render->speed = 0;
++		render->position = 0;
 +		render->period = 0;
++		for (size_t i = 0; i < RENDER_SECONDS; i++)
++			render->least[i] = SIZE_MAX;
++		/* It was not enough. Don't reduce it before this is forgotten. */
++		if (render->cut)
++			render->least[1] = 0;
 +	}
 +
-+	const size_t used = frames + skip - repeat;
-+	const size_t play = (available < used) ? available : frames;
-+	const bool fade = (used != frames) && (play == frames);
-+	const size_t end = (used < frames) ? used : frames; /* of the fade */
-+	for (size_t i = 0; i < play; i++)
++	/* Before the speed is normal again, reach a whole frame, so that the sound continues exactly */
++	double end = render->position + (double)frames * (1 + render->speed);
++	if (render->speed == 0)
++		end = round(end);
++	const bool exact = (render->speed == 0) && (render->position == 0);
++	const size_t need = exact ? frames : (size_t)end + HALF + 1;
++
++	size_t play = frames;
++	size_t used = frames;
++	if (available < need)
 +	{
-+		for (size_t c = 0; c < channels; c++)
++		play = (available < frames) ? available : frames;
++		used = play;
++	}
++
++	if ((available < need) || exact)
++		memcpy(out, input, play * channels * sizeof(int16_t));
++	else
++		used = resample(render, input, out, frames, end);
++	remember(render, input, used);
++
++	if (render->cut)
++	{
++		for (size_t i = 0; (i < RAMP * ms) && (i < play); i++)
 +		{
-+			int32_t value = 0;
-+			if (!fade || (i < end))
-+				value = input[i * channels + c];
-+			if (fade && (i >= repeat))
-+			{
-+				const int32_t next = input[(i + skip - repeat) * channels + c];
-+				value = (i < end) ? value + (next - value) * (int32_t)(i - repeat) /
-+				                                (int32_t)(end - repeat)
-+				                  : next;
-+			}
-+			if (render->cut && (i < RAMP * ms))
-+				value = value * (int32_t)i / (int32_t)(RAMP * ms);
-+			out[i * channels + c] = (int16_t)value;
++			for (size_t c = 0; c < channels; c++)
++				out[i * channels + c] =
++				    (int16_t)(out[i * channels + c] * (int32_t)i / (int32_t)(RAMP * ms));
 +		}
 +	}
 +	if (play > 0)
@@ -1031,13 +1131,18 @@ index 0000000..2df4066
 +		memcpy(render->last, &out[(play - 1) * channels], channels * sizeof(int16_t));
 +		render->cut = false;
 +	}
++	render->left = available - used;
 +
-+	if (play == frames)
++	if (available >= need)
 +	{
-+		const size_t left = available - used;
-+		if (left < render->least)
-+			render->least = left;
++		if (render->left < render->least[0])
++			render->least[0] = render->left;
 +		render->period += frames;
++		if (render->period >= render->rate)
++		{
++			render->period = 0;
++			render->speed = choose_speed(render);
++		}
 +		return used;
 +	}
 +
@@ -1055,15 +1160,17 @@ index 0000000..2df4066
 +	}
 +	for (size_t c = 0; c < channels; c++)
 +		render->cut = render->cut || (render->last[c] != 0);
++	if (render->cut)
++		render->cuts++;
 +	render->playing = false;
 +	return play;
 +}
 diff --git a/channels/rdpsnd/client/ios/rdpsnd_ios_render.h b/channels/rdpsnd/client/ios/rdpsnd_ios_render.h
 new file mode 100644
-index 0000000..97d1dee
+index 0000000..37d0080
 --- /dev/null
 +++ b/channels/rdpsnd/client/ios/rdpsnd_ios_render.h
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,52 @@
 +/**
 + * FreeRDP: A Remote Desktop Protocol Implementation
 + * Output of received sound with little delay
@@ -1089,6 +1196,8 @@ index 0000000..97d1dee
 +#include <stdint.h>
 +
 +#define RENDER_MAX_CHANNELS 2
++#define RENDER_TAPS 16   /* of the filter that changes the speed */
++#define RENDER_SECONDS 30 /* the longest pause within this time decides how much is kept waiting */
 +
 +/* Set channels and rate, the rest to 0 */
 +typedef struct
@@ -1098,13 +1207,18 @@ index 0000000..97d1dee
 +	bool playing;
 +	bool cut;                          /* the sound stopped in the middle */
 +	int16_t last[RENDER_MAX_CHANNELS]; /* the newest frame that was played */
-+	size_t least;                      /* fewest frames left over in this period */
-+	size_t period;                     /* frames of this period */
++	double speed;                      /* added to the normal one, 0 passes the sound on as it is */
++	double position;                   /* of the next frame, behind the first one of the input */
++	int16_t before[RENDER_TAPS / 2 * RENDER_MAX_CHANNELS]; /* the frames ahead of the input */
++	size_t least[RENDER_SECONDS]; /* fewest frames left over in each second, newest first */
++	size_t period;                /* frames played in this second */
++	size_t left;                  /* frames left over now */
++	unsigned int cuts;            /* since the start */
 +} RdpsndRender;
 +
 +/* Fills out with frames, from the available ones in input. Returns how many of those are used up.
-+ * The sound is passed on as it is. Only when more than needed has been waiting for a whole period,
-+ * or almost nothing, one call skips or repeats a bit, with a crossfade. */
++ * The sound is passed on as it is. Only when more than needed has been waiting for a while, or
++ * almost nothing, it plays slightly faster or slower until that is corrected. */
 +size_t rdpsnd_render(RdpsndRender* render, const int16_t* input, size_t available, int16_t* out,
 +                     size_t frames);
 +
@@ -1459,7 +1573,7 @@ index dd9cff2..f454a5d 100644
  
  - (id)initWithNibName:(NSString *)nibNameOrNil
 diff --git a/client/iOS/Controllers/RDPSessionViewController.m b/client/iOS/Controllers/RDPSessionViewController.m
-index e16ddee..bfde214 100644
+index e16ddee..287d7fa 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.m
 +++ b/client/iOS/Controllers/RDPSessionViewController.m
 @@ -10,20 +10,34 @@
@@ -1603,7 +1717,7 @@ index e16ddee..bfde214 100644
 +	// pass-through HUD overlay (hidden by default so original UI is untouched)
 +	_stats_hud_label = [[RDPStatsHudLabel alloc] initWithFrame:CGRectZero];
 +	[_stats_hud_label setUserInteractionEnabled:NO];
-+	[_stats_hud_label setNumberOfLines:7];
++	[_stats_hud_label setNumberOfLines:8];
 +	[_stats_hud_label setFont:[UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightMedium]];
 +	[_stats_hud_label setTextColor:[UIColor whiteColor]];
 +	[_stats_hud_label setBackgroundColor:[UIColor colorWithWhite:0.08 alpha:0.78]];
@@ -4798,15 +4912,16 @@ index f49df81..622bc39 100644
 +
  @end
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index 44048ef..c700f96 100644
+index 44048ef..2c7f9bf 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
-@@ -12,15 +12,41 @@
+@@ -12,15 +12,42 @@
  #import "ios_freerdp_ui.h"
  #import "ios_freerdp_events.h"
  
 +#include <freerdp/client.h>
 +#include <freerdp/client/rdpgfx.h>
++#include <freerdp/client/rdpsnd.h>
 +#include <freerdp/codec/av1.h>
 +#include <freerdp/gdi/gdi.h>
 +#include <freerdp/utils/gfx.h>
@@ -4843,7 +4958,7 @@ index 44048ef..c700f96 100644
  @interface RDPSession (Private)
  - (void)runSession;
  - (void)runSessionFinished:(NSNumber *)result;
-@@ -33,6 +59,7 @@ NSString *TSXSessionDidFailToConnectNotification = @"TSXSessionDidFailToConnect"
+@@ -33,6 +60,7 @@ NSString *TSXSessionDidFailToConnectNotification = @"TSXSessionDidFailToConnect"
  - (void)sessionDidFailToConnect:(int)reason;
  - (void)sessionWillReconnect;
  - (void)sessionDidReconnect;
@@ -4851,7 +4966,7 @@ index 44048ef..c700f96 100644
  - (void)sessionDidActivateDisplayControl;
  - (void)sessionBitmapContextWillChange;
  - (void)sessionBitmapContextDidChange;
-@@ -100,6 +127,9 @@ static void freeArguments(int argc, char **argv)
+@@ -100,6 +128,9 @@ static void freeArguments(int argc, char **argv)
  	_toolbar_visible = YES;
  	_freerdp = ios_freerdp_new();
  	_ui_request_completed = [[NSCondition alloc] init];
@@ -4861,7 +4976,7 @@ index 44048ef..c700f96 100644
  	BOOL connected_via_3g = ![bookmark conntectedViaWLAN];
  
  	if (!addArgument(&argc, &argv, "iFreeRDP"))
-@@ -162,24 +192,48 @@ static void freeArguments(int argc, char **argv)
+@@ -162,24 +193,48 @@ static void freeArguments(int argc, char **argv)
  			goto out_free;
  	}
  
@@ -4923,13 +5038,14 @@ index 44048ef..c700f96 100644
  
  	if (!addArgument(&argc, &argv, "/cache:bitmap:on,glyph:on"))
  		goto out_free;
-@@ -244,6 +298,15 @@ static void freeArguments(int argc, char **argv)
+@@ -244,6 +299,16 @@ static void freeArguments(int argc, char **argv)
  			break;
  	}
  
-+	// Uncompressed. Without the format the server would choose Opus, which loses quality
++	// Uncompressed. Without the format the server would choose Opus, which loses quality.
++	// With the latency, up to 0.5 s that arrives at once after a pause of the network is kept.
 +	if ([_params boolForKey:@"perf_play_sound" with3GEnabled:connected_via_3g])
-+		if (!addArgument(&argc, &argv, "/sound:sys:ios,format:1"))
++		if (!addArgument(&argc, &argv, "/sound:sys:ios,format:1,latency:500"))
 +			goto out_free;
 +
 +	if ([_params boolForKey:@"microphone"])
@@ -4939,7 +5055,7 @@ index 44048ef..c700f96 100644
  	// ts gateway settings
  	if ([_params boolForKey:@"enable_tsg_settings"])
  	{
-@@ -267,6 +330,10 @@ static void freeArguments(int argc, char **argv)
+@@ -267,6 +332,10 @@ static void freeArguments(int argc, char **argv)
  	if (!addArgument(&argc, &argv, "/auto-reconnect"))
  		goto out_free;
  
@@ -4950,7 +5066,7 @@ index 44048ef..c700f96 100644
  	status =
  	    freerdp_client_settings_parse_command_line(_freerdp->context->settings, argc, argv, FALSE);
  
-@@ -290,6 +357,10 @@ out_free:
+@@ -290,6 +359,10 @@ out_free:
  	[_params release];
  	[_ui_request_completed release];
  	ios_freerdp_free(_freerdp);
@@ -4961,7 +5077,7 @@ index 44048ef..c700f96 100644
  	[super dealloc];
  }
  
-@@ -306,6 +377,10 @@ out_free:
+@@ -306,6 +379,10 @@ out_free:
  	// Set Screen Size to automatic if width or height are still 0
  	rdpSettings *settings = _freerdp->context->settings;
  
@@ -4972,7 +5088,7 @@ index 44048ef..c700f96 100644
  	if (freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth) == 0 ||
  	    freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) == 0)
  	{
-@@ -392,20 +467,46 @@ out_free:
+@@ -392,20 +469,46 @@ out_free:
  #pragma mark -
  #pragma mark Input events
  
@@ -5023,7 +5139,7 @@ index 44048ef..c700f96 100644
  }
  
  - (void)sendMonitorLayoutWithSize:(CGSize)size
-@@ -420,10 +521,189 @@ out_free:
+@@ -420,10 +523,189 @@ out_free:
  #pragma mark -
  #pragma mark Server events (main thread)
  
@@ -5156,7 +5272,9 @@ index 44048ef..c700f96 100644
 +}
 +
 +- (RDPSessionPicture)copyPictureInRect:(CGRect)damage undrawn:(BOOL)undrawn
-+{
+ {
+-	if ([[self delegate] respondsToSelector:@selector(session:needsRedrawInRect:)])
+-		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
 +	RDPSessionPicture result = { 0 };
 +	REGION16 region;
 +	region16_init(&region);
@@ -5208,15 +5326,13 @@ index 44048ef..c700f96 100644
 +}
 +
 +- (void)sessionWillDisconnect
- {
--	if ([[self delegate] respondsToSelector:@selector(session:needsRedrawInRect:)])
--		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
++{
 +	if ([[self delegate] respondsToSelector:@selector(sessionWillDisconnect:)])
 +		[[self delegate] sessionWillDisconnect:self];
  }
  
  - (void)setRemoteCursor:(RDPCursor *)cursor
-@@ -456,9 +736,50 @@ out_free:
+@@ -456,9 +738,50 @@ out_free:
  		[[self delegate] session:self didChangeRemoteClipboardText:text];
  }
  
@@ -5267,7 +5383,7 @@ index 44048ef..c700f96 100644
  - (UIImage *)getScreenshotWithSize:(CGSize)size
  {
  	NSAssert([self mfi]->bitmap_context != nil,
-@@ -469,6 +790,7 @@ out_free:
+@@ -469,6 +792,7 @@ out_free:
  	CGContextScaleCTM(UIGraphicsGetCurrentContext(), 1.0, -1.0);
  	CGContextDrawImage(UIGraphicsGetCurrentContext(), CGRectMake(0, 0, size.width, size.height),
  	                   cgImage);
@@ -5275,7 +5391,7 @@ index 44048ef..c700f96 100644
  	UIImage *viewImage = UIGraphicsGetImageFromCurrentImageContext();
  	UIGraphicsEndImageContext();
  	CGImageRelease(cgImage);
-@@ -485,6 +807,194 @@ out_free:
+@@ -485,6 +809,203 @@ out_free:
  	return _name;
  }
  
@@ -5450,13 +5566,22 @@ index 44048ef..c700f96 100644
 +
 +	NSString *backendPart =
 +	    (backend && backend[0]) ? [NSString stringWithFormat:@" [%s]", backend] : @"";
++	NSString *soundPart = @"";
++	if (freerdp_settings_get_bool(settings, FreeRDP_AudioPlayback))
++	{
++		RDPSND_IOS_STATS sound;
++		rdpsnd_ios_get_stats(&sound);
++		soundPart = [NSString stringWithFormat:@"\nsound reserve %u ms | breaks %u | speed %+.1f%%",
++		                                       (unsigned)sound.reserveMs, (unsigned)sound.cuts,
++		                                       sound.speed / 10.0];
++	}
 +	const double totalRxMB = (double)rxBytes / (1024.0 * 1024.0);
 +
 +	return [NSString
 +	    stringWithFormat:@"%ux%u (%ubpp) | GFX %s | %s%@ | %@\n"
 +	                     @"RX %.2f Mbps (%.1f MB) | TX %.0f kbps | RTT %llu ms\n"
 +	                     @"%.1f fps | dec %.2f/%.2f ms | unack %llu | AV1:%llu 265:%llu 444:%llu 420:%llu prog:%llu\n"
-+	                     @"RTT base %llu ms | input %lu B | merged %u | video resets %u",
++	                     @"RTT base %llu ms | input %lu B | merged %u | video resets %u%@",
 +	                     width, height, bpp, capsStr ? capsStr : "?", primaryCodecLabel,
 +	                     backendPart, self.nativeTouchAvailable ? @"RDPEI" : @"Mouse",
 +	                     rxMbps, totalRxMB, txKbps, (unsigned long long)rttMs, fps,
@@ -5464,13 +5589,13 @@ index 44048ef..c700f96 100644
 +	                     (unsigned long long)cntAV1, (unsigned long long)cntHevc420,
 +	                     (unsigned long long)(cntAvc444 + cntAvc444v2),
 +	                     (unsigned long long)cntAvc420, (unsigned long long)cntProg, (unsigned long long)baseMs,
-+	                     (unsigned long)pending, (unsigned)merged, (unsigned)recoveries];
++	                     (unsigned long)pending, (unsigned)merged, (unsigned)recoveries, soundPart];
 +}
 +
  @end
  
  #pragma mark -
-@@ -555,6 +1065,12 @@ out_free:
+@@ -555,6 +1076,12 @@ out_free:
  		[[self delegate] sessionDidReconnect:self];
  }
  
@@ -5483,7 +5608,7 @@ index 44048ef..c700f96 100644
  - (void)sessionDidActivateDisplayControl
  {
  	if ([[self delegate] respondsToSelector:@selector(sessionDidActivateDisplayControl:)])
-@@ -588,6 +1104,7 @@ out_free:
+@@ -588,6 +1115,7 @@ out_free:
  
  - (void)sessionBitmapContextWillChange
  {
@@ -5491,7 +5616,7 @@ index 44048ef..c700f96 100644
  	if ([[self delegate] respondsToSelector:@selector(sessionBitmapContextWillChange:)])
  		[[self delegate] sessionBitmapContextWillChange:self];
  }
-@@ -616,4 +1133,10 @@ out_free:
+@@ -616,4 +1144,10 @@ out_free:
  		[[self delegate] session:self requestsClipboardTextWithParams:params];
  }
  
@@ -7450,6 +7575,29 @@ index 6d97ef9..71ec2cf 100644
  	};
  
  	FREERDP_API void rdpgfx_client_context_free(RdpgfxClientContext* context);
+diff --git a/include/freerdp/client/rdpsnd.h b/include/freerdp/client/rdpsnd.h
+index a1c582b..7c793e3 100644
+--- a/include/freerdp/client/rdpsnd.h
++++ b/include/freerdp/client/rdpsnd.h
+@@ -86,6 +86,18 @@ typedef UINT(VCAPITYPE* PFREERDP_RDPSND_DEVICE_ENTRY)(
+ WINPR_ATTR_NODISCARD
+ FREERDP_API rdpContext* freerdp_rdpsnd_get_context(rdpsndPlugin* plugin);
+ 
++/** @brief The state of the sound output, only available on iOS. With several sessions it is the
++ *  one that played last.
++ */
++typedef struct
++{
++	UINT32 reserveMs; /**< received sound that waits to be played, 0 if nothing plays */
++	UINT32 cuts;      /**< how often the sound stopped because nothing had arrived */
++	INT32 speed;      /**< change of the speed in 1/1000, 0 passes the sound on as it is */
++} RDPSND_IOS_STATS;
++
++FREERDP_API void rdpsnd_ios_get_stats(RDPSND_IOS_STATS* stats);
++
+ #ifdef __cplusplus
+ }
+ #endif
 diff --git a/include/freerdp/codec/av1.h b/include/freerdp/codec/av1.h
 index d9bbb7b..38c0ea2 100644
 --- a/include/freerdp/codec/av1.h
