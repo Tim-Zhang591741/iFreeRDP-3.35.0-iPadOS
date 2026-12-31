@@ -191,6 +191,7 @@ nm -gU "${FREERDP_BIN}" | grep "_avc444_decompress" >/dev/null || fail "_avc444_
 nm -gU "${FREERDP_BIN}" | grep "_freerdp_hevc_context_get_picture" >/dev/null || fail "HEVC decoder missing from freerdp3"
 strings "${FREERDP_BIN}" | grep "AV1 sequence header too short" >/dev/null || fail "AV1 VideoToolbox decoder missing from freerdp3"
 strings "${CLIENT_BIN}" | grep "Microphone access denied by user" >/dev/null || fail "Microphone input missing from freerdp-client3"
+strings "${CLIENT_BIN}" | grep "AudioOutputUnitStart failed" >/dev/null || fail "Sound output missing from freerdp-client3"
 strings "${FREERDP_BIN}" | grep "VideoToolbox" >/dev/null || fail "VideoToolbox H.264 subsystem missing from freerdp3"
 strings "${FREERDP_BIN}" | grep "libavcodec" >/dev/null || fail "FFmpeg libavcodec H.264 subsystem missing from freerdp3"
 strings "${AVCODEC_BIN}" | grep "h264" >/dev/null || fail "H.264 decoder missing from embedded FFmpeg avcodec"

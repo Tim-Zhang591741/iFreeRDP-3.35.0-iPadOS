@@ -41,9 +41,15 @@ The session goes on after a network outage of up to 60 seconds. When nothing arr
 
 Outages are only noticed with servers that measure the round trip time all the time, as `gnome-remote-desktop` does.
 
-In another app or with the screen locked, the session goes on for up to 10 minutes. The server sends no pictures in that time. The app plays silence, because iPadOS suspends apps without sound; the sound of other apps goes on, and so does the sound of the remote desktop. iPadOS may still suspend the app. In that case, and after 10 minutes, it connects again on return.
+In another app or with the screen locked, the session goes on for up to 10 minutes. The server sends no pictures in that time. The app plays silence, because iPadOS suspends apps without sound; the sound of other apps goes on. With **Play Sound** on, so does the sound of the remote desktop, and the app keeps running for as long as there is sound. iPadOS may still suspend the app. In that case, and after 10 minutes, it connects again on return.
 
-To roll back, install an older build over the current one: V6.6 is commit `661e3ae`, V6.5 is commit `d41e106`, V6.4 is commit `901f2f0`, V6.1 is commit `4f328cb`, V5.2 is commit `34cc00f`, V4 is `d07ae90`, V2 is commit `2e8e9de`, the first native-touch build is `771d57a`.
+## Sound
+
+**Play Sound**, off by default in the performance settings of a bookmark, plays the sound of the remote desktop on the iPad. The sound is not compressed and takes about 190 KB/s while something plays. It follows the volume of the computer, whose own speakers stay on.
+
+The app keeps about 10 ms of sound in reserve. When more piles up, it skips a little once every 10 seconds instead of staying behind. A matching server sends sound as soon as it is there and at 48 kHz, so that nothing is resampled on the way. Bluetooth headphones add their own delay.
+
+To roll back, install an older build over the current one: V7 is commit `4eeec3f`, V6.6 is commit `661e3ae`, V6.5 is commit `d41e106`, V6.4 is commit `901f2f0`, V6.1 is commit `4f328cb`, V5.2 is commit `34cc00f`, V4 is `d07ae90`, V2 is commit `2e8e9de`, the first native-touch build is `771d57a`.
 
 ## Key Features & Customizations
 

@@ -108,7 +108,7 @@ index 5122875..bc7d8c8 100644
  include_directories(..)
  include_directories(SYSTEM ${MAC_INCLUDE_DIRS})
 diff --git a/channels/audin/client/ios/audin_ios.m b/channels/audin/client/ios/audin_ios.m
-index 57ac103..2dd25ad 100644
+index 57ac103..5674b22 100644
 --- a/channels/audin/client/ios/audin_ios.m
 +++ b/channels/audin/client/ios/audin_ios.m
 @@ -87,7 +87,7 @@ static AudioFormatFlags audin_ios_get_flags_for_format(const AUDIO_FORMAT *forma
@@ -120,11 +120,12 @@ index 57ac103..2dd25ad 100644
  
  		default:
  			return 0;
-@@ -173,6 +173,58 @@ static void ios_audio_queue_input_cb(void *aqData, AudioQueueRef inAQ, AudioQueu
+@@ -173,6 +173,61 @@ static void ios_audio_queue_input_cb(void *aqData, AudioQueueRef inAQ, AudioQueu
  	}
  }
  
-+/* The default category of an app does not allow recording. Keep the sound of other apps. */
++/* The default category of an app does not allow recording. Keep the sound of other apps, and the
++ * headphones for the sound of the session. */
 +static BOOL audin_ios_activate_session(void)
 +{
 +	@autoreleasepool
@@ -133,7 +134,8 @@ index 57ac103..2dd25ad 100644
 +		AVAudioSession *session = [AVAudioSession sharedInstance];
 +
 +		if (![session setCategory:AVAudioSessionCategoryPlayAndRecord
-+		              withOptions:AVAudioSessionCategoryOptionMixWithOthers
++		              withOptions:AVAudioSessionCategoryOptionMixWithOthers |
++		                          AVAudioSessionCategoryOptionAllowBluetoothA2DP
 +		                    error:&error] ||
 +		    ![session setActive:YES error:&error])
 +		{
@@ -146,13 +148,14 @@ index 57ac103..2dd25ad 100644
 +	}
 +}
 +
-+static void audin_ios_deactivate_session(void)
++/* Not deactivated, that would stop the sound of the session */
++static void audin_ios_leave_session(void)
 +{
 +	@autoreleasepool
 +	{
 +		(void)[[AVAudioSession sharedInstance]
-+		      setActive:NO
-+		    withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
++		    setCategory:AVAudioSessionCategoryPlayback
++		    withOptions:AVAudioSessionCategoryOptionMixWithOthers
 +		          error:nil];
 +	}
 +}
@@ -179,15 +182,15 @@ index 57ac103..2dd25ad 100644
  static UINT audin_ios_close(IAudinDevice *device)
  {
  	UINT errCode = CHANNEL_RC_OK;
-@@ -212,6 +264,7 @@ static UINT audin_ios_close(IAudinDevice *device)
+@@ -212,6 +267,7 @@ static UINT audin_ios_close(IAudinDevice *device)
  		}
  
  		ios->audioQueue = nullptr;
-+		audin_ios_deactivate_session();
++		audin_ios_leave_session();
  	}
  
  	ios->receive = nullptr;
-@@ -228,6 +281,10 @@ static UINT audin_ios_open(IAudinDevice *device, AudinReceive receive, void *use
+@@ -228,6 +284,10 @@ static UINT audin_ios_open(IAudinDevice *device, AudinReceive receive, void *use
  
  	ios->receive = receive;
  	ios->user_data = user_data;
@@ -198,7 +201,7 @@ index 57ac103..2dd25ad 100644
  	devStat = AudioQueueNewInput(&(ios->audioFormat), ios_audio_queue_input_cb, ios, nullptr,
  	                             kCFRunLoopCommonModes, 0, &(ios->audioQueue));
  
-@@ -331,6 +388,7 @@ FREERDP_ENTRY_POINT(UINT VCAPITYPE ios_freerdp_audin_client_subsystem_entry(
+@@ -331,6 +391,7 @@ FREERDP_ENTRY_POINT(UINT VCAPITYPE ios_freerdp_audin_client_subsystem_entry(
  		goto error_out;
  	}
  
@@ -254,6 +257,874 @@ index ed1cc51..38ac1bd 100644
  	{
  		if ((capsSet.flags & RDPGFX_CAPS_FLAG_HEVC_ENABLE) != 0)
  		{
+diff --git a/channels/rdpsnd/client/CMakeLists.txt b/channels/rdpsnd/client/CMakeLists.txt
+index 00180e1..08e7eed 100644
+--- a/channels/rdpsnd/client/CMakeLists.txt
++++ b/channels/rdpsnd/client/CMakeLists.txt
+@@ -31,7 +31,7 @@ if(WITH_ALSA)
+   add_channel_client_subsystem(${MODULE_PREFIX} ${CHANNEL_NAME} "alsa" "")
+ endif()
+ 
+-if(WITH_IOSAUDIO)
++if(IOS)
+   add_channel_client_subsystem(${MODULE_PREFIX} ${CHANNEL_NAME} "ios" "")
+ endif()
+ 
+diff --git a/channels/rdpsnd/client/ios/CMakeLists.txt b/channels/rdpsnd/client/ios/CMakeLists.txt
+index 16491c2..d7d8e4d 100644
+--- a/channels/rdpsnd/client/ios/CMakeLists.txt
++++ b/channels/rdpsnd/client/ios/CMakeLists.txt
+@@ -20,12 +20,22 @@
+ define_channel_client_subsystem("rdpsnd" "ios" "")
+ 
+ find_library(CORE_AUDIO CoreAudio)
++find_library(AVFOUNDATION AVFoundation)
++find_library(FOUNDATION Foundation)
+ find_library(AUDIO_TOOL AudioToolbox)
+ find_library(CORE_FOUNDATION CoreFoundation)
+ 
+-set(${MODULE_PREFIX}_SRCS rdpsnd_ios.c TPCircularBuffer.c)
++set(${MODULE_PREFIX}_SRCS rdpsnd_ios.m rdpsnd_ios_render.c rdpsnd_ios_render.h TPCircularBuffer.c)
+ 
+-set(${MODULE_PREFIX}_LIBS winpr freerdp ${AUDIO_TOOL} ${CORE_AUDIO} ${CORE_FOUNDATION})
++set(${MODULE_PREFIX}_LIBS
++    winpr
++    freerdp
++    ${AVFOUNDATION}
++    ${AUDIO_TOOL}
++    ${CORE_AUDIO}
++    ${FOUNDATION}
++    ${CORE_FOUNDATION}
++)
+ 
+ include_directories(..)
+ 
+diff --git a/channels/rdpsnd/client/ios/rdpsnd_ios.c b/channels/rdpsnd/client/ios/rdpsnd_ios.c
+deleted file mode 100644
+index 7dfca83..0000000
+--- a/channels/rdpsnd/client/ios/rdpsnd_ios.c
++++ /dev/null
+@@ -1,282 +0,0 @@
+-/**
+- * FreeRDP: A Remote Desktop Protocol Implementation
+- * Audio Output Virtual Channel
+- *
+- * Copyright 2013 Dell Software <Mike.McDonald@software.dell.com>
+- * Copyright 2015 Thincast Technologies GmbH
+- * Copyright 2015 DI (FH) Martin Haimberger <martin.haimberger@thincast.com>
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *     http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-#include <freerdp/config.h>
+-
+-#include <winpr/wtypes.h>
+-
+-#include <freerdp/types.h>
+-#include <freerdp/codec/dsp.h>
+-
+-#import <AudioToolbox/AudioToolbox.h>
+-
+-#include "rdpsnd_main.h"
+-#include "TPCircularBuffer.h"
+-
+-#define INPUT_BUFFER_SIZE 32768
+-#define CIRCULAR_BUFFER_SIZE (INPUT_BUFFER_SIZE * 4)
+-
+-typedef struct
+-{
+-	rdpsndDevicePlugin device;
+-	AudioComponentInstance audio_unit;
+-	TPCircularBuffer buffer;
+-	BOOL is_opened;
+-	BOOL is_playing;
+-} rdpsndIOSPlugin;
+-
+-#define THIS(__ptr) ((rdpsndIOSPlugin*)__ptr)
+-
+-static OSStatus rdpsnd_ios_render_cb(void* inRefCon,
+-                                     AudioUnitRenderActionFlags __unused* ioActionFlags,
+-                                     const AudioTimeStamp __unused* inTimeStamp, UInt32 inBusNumber,
+-                                     UInt32 __unused inNumberFrames, AudioBufferList* ioData)
+-{
+-	if (inBusNumber != 0)
+-	{
+-		return noErr;
+-	}
+-
+-	rdpsndIOSPlugin* p = THIS(inRefCon);
+-
+-	for (unsigned int i = 0; i < ioData->mNumberBuffers; i++)
+-	{
+-		AudioBuffer* target_buffer = &ioData->mBuffers[i];
+-		int32_t available_bytes = 0;
+-		const void* buffer = TPCircularBufferTail(&p->buffer, &available_bytes);
+-
+-		if (buffer != nullptr && available_bytes > 0)
+-		{
+-			const int bytes_to_copy = MIN((int32_t)target_buffer->mDataByteSize, available_bytes);
+-			memcpy(target_buffer->mData, buffer, bytes_to_copy);
+-			target_buffer->mDataByteSize = bytes_to_copy;
+-			TPCircularBufferConsume(&p->buffer, bytes_to_copy);
+-		}
+-		else
+-		{
+-			target_buffer->mDataByteSize = 0;
+-			AudioOutputUnitStop(p->audio_unit);
+-			p->is_playing = 0;
+-		}
+-	}
+-
+-	return noErr;
+-}
+-
+-static BOOL rdpsnd_ios_format_supported(rdpsndDevicePlugin* __unused device,
+-                                        const AUDIO_FORMAT* format)
+-{
+-	if (format->wFormatTag == WAVE_FORMAT_PCM)
+-	{
+-		return 1;
+-	}
+-
+-	return 0;
+-}
+-
+-static BOOL rdpsnd_ios_set_volume(rdpsndDevicePlugin* __unused device, UINT32 __unused value)
+-{
+-	return TRUE;
+-}
+-
+-static void rdpsnd_ios_start(rdpsndDevicePlugin* device)
+-{
+-	rdpsndIOSPlugin* p = THIS(device);
+-
+-	/* If this device is not playing... */
+-	if (!p->is_playing)
+-	{
+-		/* Start the device. */
+-		int32_t available_bytes = 0;
+-		TPCircularBufferTail(&p->buffer, &available_bytes);
+-
+-		if (available_bytes > 0)
+-		{
+-			p->is_playing = 1;
+-			AudioOutputUnitStart(p->audio_unit);
+-		}
+-	}
+-}
+-
+-static void rdpsnd_ios_stop(rdpsndDevicePlugin* __unused device)
+-{
+-	rdpsndIOSPlugin* p = THIS(device);
+-
+-	/* If the device is playing... */
+-	if (p->is_playing)
+-	{
+-		/* Stop the device. */
+-		AudioOutputUnitStop(p->audio_unit);
+-		p->is_playing = 0;
+-		/* Free all buffers. */
+-		TPCircularBufferClear(&p->buffer);
+-	}
+-}
+-
+-static UINT rdpsnd_ios_play(rdpsndDevicePlugin* device, const BYTE* data, size_t size)
+-{
+-	rdpsndIOSPlugin* p = THIS(device);
+-	const BOOL ok = TPCircularBufferProduceBytes(&p->buffer, data, size);
+-
+-	if (!ok)
+-		return 0;
+-
+-	rdpsnd_ios_start(device);
+-	return 10; /* TODO: Get real latencry in [ms] */
+-}
+-
+-static BOOL rdpsnd_ios_open(rdpsndDevicePlugin* device, const AUDIO_FORMAT* format,
+-                            UINT32 __unused latency)
+-{
+-	rdpsndIOSPlugin* p = THIS(device);
+-
+-	if (p->is_opened)
+-		return TRUE;
+-
+-	/* Find the output audio unit. */
+-	AudioComponentDescription desc;
+-	desc.componentManufacturer = kAudioUnitManufacturer_Apple;
+-	desc.componentType = kAudioUnitType_Output;
+-	desc.componentSubType = kAudioUnitSubType_RemoteIO;
+-	desc.componentFlags = 0;
+-	desc.componentFlagsMask = 0;
+-	AudioComponent audioComponent = AudioComponentFindNext(nullptr, &desc);
+-
+-	if (audioComponent == nullptr)
+-		return FALSE;
+-
+-	/* Open the audio unit. */
+-	OSStatus status = AudioComponentInstanceNew(audioComponent, &p->audio_unit);
+-
+-	if (status != 0)
+-		return FALSE;
+-
+-	/* Set the format for the AudioUnit. */
+-	AudioStreamBasicDescription audioFormat = WINPR_C_ARRAY_INIT;
+-	audioFormat.mSampleRate = format->nSamplesPerSec;
+-	audioFormat.mFormatID = kAudioFormatLinearPCM;
+-	audioFormat.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
+-	audioFormat.mFramesPerPacket = 1; /* imminent property of the Linear PCM */
+-	audioFormat.mChannelsPerFrame = format->nChannels;
+-	audioFormat.mBitsPerChannel = format->wBitsPerSample;
+-	audioFormat.mBytesPerFrame = (format->wBitsPerSample * format->nChannels) / 8;
+-	audioFormat.mBytesPerPacket = audioFormat.mBytesPerFrame * audioFormat.mFramesPerPacket;
+-	status = AudioUnitSetProperty(p->audio_unit, kAudioUnitProperty_StreamFormat,
+-	                              kAudioUnitScope_Input, 0, &audioFormat, sizeof(audioFormat));
+-
+-	if (status != 0)
+-	{
+-		AudioComponentInstanceDispose(p->audio_unit);
+-		p->audio_unit = nullptr;
+-		return FALSE;
+-	}
+-
+-	/* Set up the AudioUnit callback. */
+-	AURenderCallbackStruct callbackStruct = WINPR_C_ARRAY_INIT;
+-	callbackStruct.inputProc = rdpsnd_ios_render_cb;
+-	callbackStruct.inputProcRefCon = p;
+-	status =
+-	    AudioUnitSetProperty(p->audio_unit, kAudioUnitProperty_SetRenderCallback,
+-	                         kAudioUnitScope_Input, 0, &callbackStruct, sizeof(callbackStruct));
+-
+-	if (status != 0)
+-	{
+-		AudioComponentInstanceDispose(p->audio_unit);
+-		p->audio_unit = nullptr;
+-		return FALSE;
+-	}
+-
+-	/* Initialize the AudioUnit. */
+-	status = AudioUnitInitialize(p->audio_unit);
+-
+-	if (status != 0)
+-	{
+-		AudioComponentInstanceDispose(p->audio_unit);
+-		p->audio_unit = nullptr;
+-		return FALSE;
+-	}
+-
+-	/* Allocate the circular buffer. */
+-	const BOOL ok = TPCircularBufferInit(&p->buffer, CIRCULAR_BUFFER_SIZE);
+-
+-	if (!ok)
+-	{
+-		AudioUnitUninitialize(p->audio_unit);
+-		AudioComponentInstanceDispose(p->audio_unit);
+-		p->audio_unit = nullptr;
+-		return FALSE;
+-	}
+-
+-	p->is_opened = 1;
+-	return TRUE;
+-}
+-
+-static void rdpsnd_ios_close(rdpsndDevicePlugin* device)
+-{
+-	rdpsndIOSPlugin* p = THIS(device);
+-	/* Make sure the device is stopped. */
+-	rdpsnd_ios_stop(device);
+-
+-	/* If the device is open... */
+-	if (p->is_opened)
+-	{
+-		/* Close the device. */
+-		AudioUnitUninitialize(p->audio_unit);
+-		AudioComponentInstanceDispose(p->audio_unit);
+-		p->audio_unit = nullptr;
+-		p->is_opened = 0;
+-		/* Destroy the circular buffer. */
+-		TPCircularBufferCleanup(&p->buffer);
+-	}
+-}
+-
+-static void rdpsnd_ios_free(rdpsndDevicePlugin* device)
+-{
+-	rdpsndIOSPlugin* p = THIS(device);
+-	/* Ensure the device is closed. */
+-	rdpsnd_ios_close(device);
+-	/* Free memory associated with the device. */
+-	free(p);
+-}
+-
+-/**
+- * Function description
+- *
+- * @return 0 on success, otherwise a Win32 error code
+- */
+-FREERDP_ENTRY_POINT(UINT VCAPITYPE ios_freerdp_rdpsnd_client_subsystem_entry(
+-    PFREERDP_RDPSND_DEVICE_ENTRY_POINTS pEntryPoints))
+-{
+-	rdpsndIOSPlugin* p = (rdpsndIOSPlugin*)calloc(1, sizeof(rdpsndIOSPlugin));
+-
+-	if (!p)
+-		return CHANNEL_RC_NO_MEMORY;
+-
+-	p->device.Open = rdpsnd_ios_open;
+-	p->device.FormatSupported = rdpsnd_ios_format_supported;
+-	p->device.SetVolume = rdpsnd_ios_set_volume;
+-	p->device.Play = rdpsnd_ios_play;
+-	p->device.Start = rdpsnd_ios_start;
+-	p->device.Close = rdpsnd_ios_close;
+-	p->device.Free = rdpsnd_ios_free;
+-	pEntryPoints->pRegisterRdpsndDevice(pEntryPoints->rdpsnd, (rdpsndDevicePlugin*)p);
+-	return CHANNEL_RC_OK;
+-}
+diff --git a/channels/rdpsnd/client/ios/rdpsnd_ios.m b/channels/rdpsnd/client/ios/rdpsnd_ios.m
+new file mode 100644
+index 0000000..cbb72f1
+--- /dev/null
++++ b/channels/rdpsnd/client/ios/rdpsnd_ios.m
+@@ -0,0 +1,339 @@
++/**
++ * FreeRDP: A Remote Desktop Protocol Implementation
++ * Audio Output Virtual Channel
++ *
++ * Copyright 2013 Dell Software <Mike.McDonald@software.dell.com>
++ * Copyright 2015 Thincast Technologies GmbH
++ * Copyright 2015 DI (FH) Martin Haimberger <martin.haimberger@thincast.com>
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include <freerdp/config.h>
++
++#include <winpr/wtypes.h>
++
++#include <freerdp/types.h>
++#include <freerdp/codec/dsp.h>
++
++#import <AudioToolbox/AudioToolbox.h>
++#import <AVFoundation/AVFoundation.h>
++
++#include <inttypes.h>
++#include <stdatomic.h>
++
++#include "rdpsnd_main.h"
++#include "rdpsnd_ios_render.h"
++#include "TPCircularBuffer.h"
++
++#define INPUT_BUFFER_SIZE 32768
++#define CIRCULAR_BUFFER_SIZE (INPUT_BUFFER_SIZE * 4)
++
++/* The system chooses one of the sizes of the hardware near this, by default it is about 0.02 */
++#define IO_BUFFER_DURATION 0.005
++/* A locked device can ask for this many at once */
++#define MAX_FRAMES 4096
++/* Without sound for this long, the output stops, so that the app can be suspended */
++#define IDLE_SECONDS 5
++
++typedef struct
++{
++	rdpsndDevicePlugin device;
++	AudioComponentInstance audio_unit;
++	TPCircularBuffer buffer;
++	size_t frame_size;
++	size_t second; /* of sound, in bytes */
++	BOOL is_opened;
++	atomic_bool is_playing;
++	atomic_uint renders;
++	/* only for the thread that plays */
++	unsigned int seen_renders;
++	size_t waiting; /* bytes received since the output last asked for sound */
++	/* only for the output, or while it is stopped */
++	RdpsndRender render;
++	size_t idle; /* frames */
++} rdpsndIOSPlugin;
++
++#define THIS(__ptr) ((rdpsndIOSPlugin *)__ptr)
++
++static OSStatus rdpsnd_ios_render_cb(void *inRefCon,
++                                     AudioUnitRenderActionFlags __unused *ioActionFlags,
++                                     const AudioTimeStamp __unused *inTimeStamp, UInt32 inBusNumber,
++                                     UInt32 __unused inNumberFrames, AudioBufferList *ioData)
++{
++	if (inBusNumber != 0)
++		return noErr;
++
++	rdpsndIOSPlugin *p = THIS(inRefCon);
++	AudioBuffer *target = &ioData->mBuffers[0]; /* interleaved, so there is only this one */
++	const size_t frames = target->mDataByteSize / p->frame_size;
++	int32_t available = 0;
++	const void *input = TPCircularBufferTail(&p->buffer, &available);
++	const size_t used = rdpsnd_render(&p->render, input, (size_t)available / p->frame_size,
++	                                  target->mData, frames);
++	TPCircularBufferConsume(&p->buffer, (int32_t)(used * p->frame_size));
++
++	p->idle = p->render.playing ? 0 : p->idle + frames;
++	if (p->idle >= IDLE_SECONDS * p->render.rate)
++	{
++		p->idle = 0;
++		AudioOutputUnitStop(p->audio_unit);
++		atomic_store(&p->is_playing, false);
++	}
++
++	/* The last step, so that the next sound notices if the output has just stopped */
++	atomic_fetch_add(&p->renders, 1);
++	return noErr;
++}
++
++static BOOL rdpsnd_ios_format_supported(rdpsndDevicePlugin *__unused device,
++                                        const AUDIO_FORMAT *format)
++{
++	return (format->wFormatTag == WAVE_FORMAT_PCM) && (format->wBitsPerSample == 16) &&
++	       (format->nChannels >= 1) && (format->nChannels <= RENDER_MAX_CHANNELS) &&
++	       (format->nSamplesPerSec >= 8000);
++}
++
++static BOOL rdpsnd_ios_set_volume(rdpsndDevicePlugin *__unused device, UINT32 __unused value)
++{
++	return TRUE;
++}
++
++/* The microphone uses the same session of the system, with a category that is fine for playing too.
++ * Keep the sound of other apps. */
++static BOOL rdpsnd_ios_activate_session(double rate)
++{
++	@autoreleasepool
++	{
++		NSError *error = nil;
++		AVAudioSession *session = [AVAudioSession sharedInstance];
++
++		if (![[session category] isEqualToString:AVAudioSessionCategoryPlayAndRecord] &&
++		    ![session setCategory:AVAudioSessionCategoryPlayback
++		              withOptions:AVAudioSessionCategoryOptionMixWithOthers
++		                    error:&error])
++			WLog_WARN(TAG, "Failed to set the audio category: %s",
++			          [[error localizedDescription] UTF8String]);
++
++		(void)[session setPreferredSampleRate:rate error:nil];
++		(void)[session setPreferredIOBufferDuration:IO_BUFFER_DURATION error:nil];
++
++		if (![session setActive:YES error:&error])
++		{
++			WLog_WARN(TAG, "Failed to activate the audio session: %s",
++			          [[error localizedDescription] UTF8String]);
++			return FALSE;
++		}
++
++		return TRUE;
++	}
++}
++
++static void rdpsnd_ios_stop(rdpsndIOSPlugin *p)
++{
++	AudioOutputUnitStop(p->audio_unit);
++	atomic_store(&p->is_playing, false);
++	TPCircularBufferClear(&p->buffer);
++	p->render.playing = false;
++	p->idle = 0;
++	p->waiting = 0;
++}
++
++static void rdpsnd_ios_start(rdpsndIOSPlugin *p)
++{
++	if (!rdpsnd_ios_activate_session(p->render.rate))
++		return;
++
++	atomic_store(&p->is_playing, true);
++	const OSStatus status = AudioOutputUnitStart(p->audio_unit);
++	if (status != noErr)
++	{
++		WLog_WARN(TAG, "AudioOutputUnitStart failed with %" PRId32, (INT32)status);
++		atomic_store(&p->is_playing, false);
++	}
++}
++
++static UINT rdpsnd_ios_play(rdpsndDevicePlugin *device, const BYTE *data, size_t size)
++{
++	rdpsndIOSPlugin *p = THIS(device);
++
++	const unsigned int renders = atomic_load(&p->renders);
++	if (renders != p->seen_renders)
++		p->waiting = 0;
++	p->seen_renders = renders;
++
++	/* The system stops the output, for example during a call. Try again now and then. */
++	if (p->waiting > p->second / 2)
++	{
++		rdpsnd_ios_stop(p);
++		AudioUnitUninitialize(p->audio_unit);
++		AudioUnitInitialize(p->audio_unit);
++	}
++
++	const BOOL first = p->waiting == 0;
++	p->waiting += size;
++	if (!TPCircularBufferProduceBytes(&p->buffer, data, (int32_t)size))
++		return 0;
++
++	if (first && !atomic_load(&p->is_playing))
++		rdpsnd_ios_start(p);
++	return 10; /* TODO: Get real latencry in [ms] */
++}
++
++static BOOL rdpsnd_ios_open(rdpsndDevicePlugin *device, const AUDIO_FORMAT *format,
++                            UINT32 __unused latency)
++{
++	rdpsndIOSPlugin *p = THIS(device);
++
++	if (p->is_opened)
++		return TRUE;
++
++	/* The output takes over the rate of the hardware, which depends on this */
++	(void)rdpsnd_ios_activate_session(format->nSamplesPerSec);
++
++	/* Find the output audio unit. */
++	AudioComponentDescription desc;
++	desc.componentManufacturer = kAudioUnitManufacturer_Apple;
++	desc.componentType = kAudioUnitType_Output;
++	desc.componentSubType = kAudioUnitSubType_RemoteIO;
++	desc.componentFlags = 0;
++	desc.componentFlagsMask = 0;
++	AudioComponent audioComponent = AudioComponentFindNext(nullptr, &desc);
++
++	if (audioComponent == nullptr)
++		return FALSE;
++
++	/* Open the audio unit. */
++	OSStatus status = AudioComponentInstanceNew(audioComponent, &p->audio_unit);
++
++	if (status != 0)
++		return FALSE;
++
++	/* Set the format for the AudioUnit. */
++	AudioStreamBasicDescription audioFormat = WINPR_C_ARRAY_INIT;
++	audioFormat.mSampleRate = format->nSamplesPerSec;
++	audioFormat.mFormatID = kAudioFormatLinearPCM;
++	audioFormat.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
++	audioFormat.mFramesPerPacket = 1; /* imminent property of the Linear PCM */
++	audioFormat.mChannelsPerFrame = format->nChannels;
++	audioFormat.mBitsPerChannel = format->wBitsPerSample;
++	audioFormat.mBytesPerFrame = (format->wBitsPerSample * format->nChannels) / 8;
++	audioFormat.mBytesPerPacket = audioFormat.mBytesPerFrame * audioFormat.mFramesPerPacket;
++	p->frame_size = audioFormat.mBytesPerFrame;
++	p->second = p->frame_size * format->nSamplesPerSec;
++	p->render =
++	    (RdpsndRender){ .channels = format->nChannels, .rate = format->nSamplesPerSec };
++	p->idle = 0;
++	p->waiting = 0;
++
++	const UInt32 maxFrames = MAX_FRAMES;
++	AudioUnitSetProperty(p->audio_unit, kAudioUnitProperty_MaximumFramesPerSlice,
++	                     kAudioUnitScope_Global, 0, &maxFrames, sizeof(maxFrames));
++	status = AudioUnitSetProperty(p->audio_unit, kAudioUnitProperty_StreamFormat,
++	                              kAudioUnitScope_Input, 0, &audioFormat, sizeof(audioFormat));
++
++	if (status != 0)
++	{
++		AudioComponentInstanceDispose(p->audio_unit);
++		p->audio_unit = nullptr;
++		return FALSE;
++	}
++
++	/* Set up the AudioUnit callback. */
++	AURenderCallbackStruct callbackStruct = WINPR_C_ARRAY_INIT;
++	callbackStruct.inputProc = rdpsnd_ios_render_cb;
++	callbackStruct.inputProcRefCon = p;
++	status =
++	    AudioUnitSetProperty(p->audio_unit, kAudioUnitProperty_SetRenderCallback,
++	                         kAudioUnitScope_Input, 0, &callbackStruct, sizeof(callbackStruct));
++
++	if (status != 0)
++	{
++		AudioComponentInstanceDispose(p->audio_unit);
++		p->audio_unit = nullptr;
++		return FALSE;
++	}
++
++	/* Initialize the AudioUnit. */
++	status = AudioUnitInitialize(p->audio_unit);
++
++	if (status != 0)
++	{
++		AudioComponentInstanceDispose(p->audio_unit);
++		p->audio_unit = nullptr;
++		return FALSE;
++	}
++
++	/* Allocate the circular buffer. */
++	const BOOL ok = TPCircularBufferInit(&p->buffer, CIRCULAR_BUFFER_SIZE);
++
++	if (!ok)
++	{
++		AudioUnitUninitialize(p->audio_unit);
++		AudioComponentInstanceDispose(p->audio_unit);
++		p->audio_unit = nullptr;
++		return FALSE;
++	}
++
++	p->is_opened = 1;
++	return TRUE;
++}
++
++static void rdpsnd_ios_close(rdpsndDevicePlugin *device)
++{
++	rdpsndIOSPlugin *p = THIS(device);
++	/* If the device is open... */
++	if (p->is_opened)
++	{
++		/* Close the device. */
++		rdpsnd_ios_stop(p);
++		AudioUnitUninitialize(p->audio_unit);
++		AudioComponentInstanceDispose(p->audio_unit);
++		p->audio_unit = nullptr;
++		p->is_opened = 0;
++		/* Destroy the circular buffer. */
++		TPCircularBufferCleanup(&p->buffer);
++	}
++}
++
++static void rdpsnd_ios_free(rdpsndDevicePlugin *device)
++{
++	rdpsndIOSPlugin *p = THIS(device);
++	/* Ensure the device is closed. */
++	rdpsnd_ios_close(device);
++	/* Free memory associated with the device. */
++	free(p);
++}
++
++/**
++ * Function description
++ *
++ * @return 0 on success, otherwise a Win32 error code
++ */
++FREERDP_ENTRY_POINT(UINT VCAPITYPE ios_freerdp_rdpsnd_client_subsystem_entry(
++    PFREERDP_RDPSND_DEVICE_ENTRY_POINTS pEntryPoints))
++{
++	rdpsndIOSPlugin *p = (rdpsndIOSPlugin *)calloc(1, sizeof(rdpsndIOSPlugin));
++
++	if (!p)
++		return CHANNEL_RC_NO_MEMORY;
++
++	p->device.Open = rdpsnd_ios_open;
++	p->device.FormatSupported = rdpsnd_ios_format_supported;
++	p->device.SetVolume = rdpsnd_ios_set_volume;
++	p->device.Play = rdpsnd_ios_play;
++	p->device.Close = rdpsnd_ios_close;
++	p->device.Free = rdpsnd_ios_free;
++	pEntryPoints->pRegisterRdpsndDevice(pEntryPoints->rdpsnd, (rdpsndDevicePlugin *)p);
++	return CHANNEL_RC_OK;
++}
+diff --git a/channels/rdpsnd/client/ios/rdpsnd_ios_render.c b/channels/rdpsnd/client/ios/rdpsnd_ios_render.c
+new file mode 100644
+index 0000000..2df4066
+--- /dev/null
++++ b/channels/rdpsnd/client/ios/rdpsnd_ios_render.c
+@@ -0,0 +1,120 @@
++/**
++ * FreeRDP: A Remote Desktop Protocol Implementation
++ * Output of received sound with little delay
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include "rdpsnd_ios_render.h"
++
++#include <string.h>
++
++/* in ms. What is left over changes by a whole packet, 5.3 ms, when the clocks of both sides drift
++ * apart, so more than that has to be kept. */
++#ifndef START
++#define START 10     /* waits when the sound begins, on top of what is played at once */
++#define LOW 6        /* repeat if there was less left over once */
++#define KEEP 7       /* left over after skipping */
++#define HIGH 13      /* skip if there was always more left over */
++#define PERIOD 10000 /* covers the pause that BBR makes every 10 s */
++#endif
++#define FIRST_PERIOD 1000 /* when the sound begins */
++#define REPEAT 2
++#define RAMP 1
++
++size_t rdpsnd_render(RdpsndRender* render, const int16_t* input, size_t available, int16_t* out,
++                     size_t frames)
++{
++	const size_t channels = render->channels;
++	const size_t ms = render->rate / 1000;
++
++	if (!render->playing)
++	{
++		if (available < frames + START * ms)
++		{
++			memset(out, 0, frames * channels * sizeof(int16_t));
++			return 0;
++		}
++		render->playing = true;
++		render->least = SIZE_MAX;
++		/* The hardware takes a while to start, don't stay that far behind for long */
++		render->period = render->cut ? 0 : (PERIOD - FIRST_PERIOD) * ms;
++	}
++
++	size_t skip = 0;
++	size_t repeat = 0;
++	if (render->period >= PERIOD * ms)
++	{
++		if (render->least > HIGH * ms)
++			skip = render->least - KEEP * ms;
++		else if ((render->least < LOW * ms) && (frames > 2 * REPEAT * ms))
++			repeat = REPEAT * ms;
++		render->least = SIZE_MAX;
++		render->period = 0;
++	}
++
++	const size_t used = frames + skip - repeat;
++	const size_t play = (available < used) ? available : frames;
++	const bool fade = (used != frames) && (play == frames);
++	const size_t end = (used < frames) ? used : frames; /* of the fade */
++	for (size_t i = 0; i < play; i++)
++	{
++		for (size_t c = 0; c < channels; c++)
++		{
++			int32_t value = 0;
++			if (!fade || (i < end))
++				value = input[i * channels + c];
++			if (fade && (i >= repeat))
++			{
++				const int32_t next = input[(i + skip - repeat) * channels + c];
++				value = (i < end) ? value + (next - value) * (int32_t)(i - repeat) /
++				                                (int32_t)(end - repeat)
++				                  : next;
++			}
++			if (render->cut && (i < RAMP * ms))
++				value = value * (int32_t)i / (int32_t)(RAMP * ms);
++			out[i * channels + c] = (int16_t)value;
++		}
++	}
++	if (play > 0)
++	{
++		memcpy(render->last, &out[(play - 1) * channels], channels * sizeof(int16_t));
++		render->cut = false;
++	}
++
++	if (play == frames)
++	{
++		const size_t left = available - used;
++		if (left < render->least)
++			render->least = left;
++		render->period += frames;
++		return used;
++	}
++
++	/* Nothing more has arrived. Let the sound end without a click. */
++	const size_t ramp = (frames < RAMP * ms) ? frames : RAMP * ms;
++	const size_t start = (play < frames - ramp) ? play : frames - ramp;
++	for (size_t i = start; i < frames; i++)
++	{
++		const size_t volume = (i < start + ramp) ? start + ramp - i : 0;
++		for (size_t c = 0; c < channels; c++)
++		{
++			const int32_t value = (i < play) ? out[i * channels + c] : render->last[c];
++			out[i * channels + c] = (int16_t)(value * (int32_t)volume / (int32_t)ramp);
++		}
++	}
++	for (size_t c = 0; c < channels; c++)
++		render->cut = render->cut || (render->last[c] != 0);
++	render->playing = false;
++	return play;
++}
+diff --git a/channels/rdpsnd/client/ios/rdpsnd_ios_render.h b/channels/rdpsnd/client/ios/rdpsnd_ios_render.h
+new file mode 100644
+index 0000000..97d1dee
+--- /dev/null
++++ b/channels/rdpsnd/client/ios/rdpsnd_ios_render.h
+@@ -0,0 +1,45 @@
++/**
++ * FreeRDP: A Remote Desktop Protocol Implementation
++ * Output of received sound with little delay
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#ifndef FREERDP_CHANNEL_RDPSND_CLIENT_IOS_RENDER_H
++#define FREERDP_CHANNEL_RDPSND_CLIENT_IOS_RENDER_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#define RENDER_MAX_CHANNELS 2
++
++/* Set channels and rate, the rest to 0 */
++typedef struct
++{
++	size_t channels;
++	size_t rate;
++	bool playing;
++	bool cut;                          /* the sound stopped in the middle */
++	int16_t last[RENDER_MAX_CHANNELS]; /* the newest frame that was played */
++	size_t least;                      /* fewest frames left over in this period */
++	size_t period;                     /* frames of this period */
++} RdpsndRender;
++
++/* Fills out with frames, from the available ones in input. Returns how many of those are used up.
++ * The sound is passed on as it is. Only when more than needed has been waiting for a whole period,
++ * or almost nothing, one call skips or repeats a bit, with a crossfade. */
++size_t rdpsnd_render(RdpsndRender* render, const int16_t* input, size_t available, int16_t* out,
++                     size_t frames);
++
++#endif /* FREERDP_CHANNEL_RDPSND_CLIENT_IOS_RENDER_H */
+diff --git a/channels/rdpsnd/client/rdpsnd_main.c b/channels/rdpsnd/client/rdpsnd_main.c
+index e6758c7..d271c9d 100644
+--- a/channels/rdpsnd/client/rdpsnd_main.c
++++ b/channels/rdpsnd/client/rdpsnd_main.c
+@@ -630,8 +630,9 @@ static BOOL rdpsnd_detect_overrun(rdpsndPlugin* rdpsnd, const AUDIO_FORMAT* form
+ 	}
+ 	else
+ 	{
+-		/* Calculate remaining duration to be played */
+-		remainingDuration = totalDuration - (now - rdpsnd->startPlayTime);
++		/* Calculate remaining duration to be played, the time can be up to 10 ms ahead */
++		const UINT32 played = now - rdpsnd->startPlayTime;
++		remainingDuration = (played < totalDuration) ? totalDuration - played : 0;
+ 
+ 		/* Maximum allow duration calculation: at least RDPSND_OVERRUN_SLACK_MS
+ 		 * on top, so samples that arrive in a burst (a late one followed by
 diff --git a/client/iOS/CMakeLists.txt b/client/iOS/CMakeLists.txt
 index 0e90f9d..20339e1 100644
 --- a/client/iOS/CMakeLists.txt
@@ -444,6 +1315,59 @@ index 1df4fea..d783e03 100644
  		default:
  			break;
  	}
+diff --git a/client/iOS/Controllers/PerformanceEditorController.m b/client/iOS/Controllers/PerformanceEditorController.m
+index 74e7355..ec7579f 100644
+--- a/client/iOS/Controllers/PerformanceEditorController.m
++++ b/client/iOS/Controllers/PerformanceEditorController.m
+@@ -78,7 +78,7 @@
+ 
+ - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
+ {
+-	return 7;
++	return 8;
+ }
+ 
+ // set section headers
+@@ -157,6 +157,13 @@
+ 		}
+ 
+ 		case 7:
++		{
++			[cell setTitle:NSLocalizedString(@"Play Sound", @"Sound performance setting")];
++			[[cell toggle] setOn:[_params boolForKeyPath:[self keyPathForKey:@"perf_play_sound"]]];
++			break;
++		}
++
++		case 8:
+ 		{
+ 			[cell setTitle:NSLocalizedString(@"Menu Animation",
+ 			                                 @"Menu Animations performance setting")];
+@@ -165,7 +172,7 @@
+ 			break;
+ 		}
+ 
+-		case 8:
++		case 9:
+ 		{
+ 			[cell setTitle:NSLocalizedString(@"Visual Styles", @"Use Themes performance setting")];
+ 			[[cell toggle]
+@@ -226,11 +233,15 @@
+ 			break;
+ 
+ 		case GET_TAG(0, 7):
++			[_params setBool:[valueSwitch isOn] forKeyPath:[self keyPathForKey:@"perf_play_sound"]];
++			break;
++
++		case GET_TAG(0, 8):
+ 			[_params setBool:[valueSwitch isOn]
+ 			      forKeyPath:[self keyPathForKey:@"perf_menu_animation"]];
+ 			break;
+ 
+-		case GET_TAG(0, 8):
++		case GET_TAG(0, 9):
+ 			[_params setBool:[valueSwitch isOn]
+ 			      forKeyPath:[self keyPathForKey:@"perf_windows_themes"]];
+ 			break;
 diff --git a/client/iOS/Controllers/RDPSessionViewController.h b/client/iOS/Controllers/RDPSessionViewController.h
 index dd9cff2..f454a5d 100644
 --- a/client/iOS/Controllers/RDPSessionViewController.h
@@ -1663,10 +2587,28 @@ index e16ddee..bfde214 100644
 +
  @end
 diff --git a/client/iOS/Defaults.plist b/client/iOS/Defaults.plist
-index 63a1fdd..888a245 100644
+index 63a1fdd..98478e5 100644
 --- a/client/iOS/Defaults.plist
 +++ b/client/iOS/Defaults.plist
-@@ -73,6 +73,16 @@
+@@ -34,6 +34,8 @@
+ 		<true/>
+ 		<key>perf_desktop_composition</key>
+ 		<false/>
++		<key>perf_play_sound</key>
++		<false/>
+ 		<key>enable_3g_settings</key>
+ 		<false/>
+ 		<key>settings_3g</key>
+@@ -54,6 +56,8 @@
+ 			<false/>
+ 			<key>perf_desktop_composition</key>
+ 			<false/>
++			<key>perf_play_sound</key>
++			<false/>
+ 			<key>perf_windows_themes</key>
+ 			<false/>
+ 			<key>perf_window_dragging</key>
+@@ -73,6 +77,16 @@
  		<string></string>
  		<key>console</key>
  		<false/>
@@ -3040,10 +3982,10 @@ index 0000000..0b63835
 +@end
 diff --git a/client/iOS/Misc/BackgroundAudio.m b/client/iOS/Misc/BackgroundAudio.m
 new file mode 100644
-index 0000000..01258ff
+index 0000000..81f2e53
 --- /dev/null
 +++ b/client/iOS/Misc/BackgroundAudio.m
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,137 @@
 +/*
 + Keeps the app running in the background
 +
@@ -3106,8 +4048,9 @@ index 0000000..01258ff
 +
 +	NSError *error = nil;
 +	AVAudioSession *session = [AVAudioSession sharedInstance];
-+	// The one for the microphone is already suitable
-+	if (![[session category] isEqualToString:AVAudioSessionCategoryPlayAndRecord])
++	// The ones for the microphone and the sound of the session are already suitable
++	if (![[session category] isEqualToString:AVAudioSessionCategoryPlayAndRecord] &&
++	    ![[session category] isEqualToString:AVAudioSessionCategoryPlayback])
 +	{
 +		_previousCategory = [[session category] copy];
 +		_previousOptions = [session categoryOptions];
@@ -3855,7 +4798,7 @@ index f49df81..622bc39 100644
 +
  @end
 diff --git a/client/iOS/Models/RDPSession.m b/client/iOS/Models/RDPSession.m
-index 44048ef..0d1082b 100644
+index 44048ef..c700f96 100644
 --- a/client/iOS/Models/RDPSession.m
 +++ b/client/iOS/Models/RDPSession.m
 @@ -12,15 +12,41 @@
@@ -3980,10 +4923,15 @@ index 44048ef..0d1082b 100644
  
  	if (!addArgument(&argc, &argv, "/cache:bitmap:on,glyph:on"))
  		goto out_free;
-@@ -244,6 +298,10 @@ static void freeArguments(int argc, char **argv)
+@@ -244,6 +298,15 @@ static void freeArguments(int argc, char **argv)
  			break;
  	}
  
++	// Uncompressed. Without the format the server would choose Opus, which loses quality
++	if ([_params boolForKey:@"perf_play_sound" with3GEnabled:connected_via_3g])
++		if (!addArgument(&argc, &argv, "/sound:sys:ios,format:1"))
++			goto out_free;
++
 +	if ([_params boolForKey:@"microphone"])
 +		if (!addArgument(&argc, &argv, "/microphone:sys:ios"))
 +			goto out_free;
@@ -3991,7 +4939,7 @@ index 44048ef..0d1082b 100644
  	// ts gateway settings
  	if ([_params boolForKey:@"enable_tsg_settings"])
  	{
-@@ -267,6 +325,10 @@ static void freeArguments(int argc, char **argv)
+@@ -267,6 +330,10 @@ static void freeArguments(int argc, char **argv)
  	if (!addArgument(&argc, &argv, "/auto-reconnect"))
  		goto out_free;
  
@@ -4002,7 +4950,7 @@ index 44048ef..0d1082b 100644
  	status =
  	    freerdp_client_settings_parse_command_line(_freerdp->context->settings, argc, argv, FALSE);
  
-@@ -290,6 +352,10 @@ out_free:
+@@ -290,6 +357,10 @@ out_free:
  	[_params release];
  	[_ui_request_completed release];
  	ios_freerdp_free(_freerdp);
@@ -4013,7 +4961,7 @@ index 44048ef..0d1082b 100644
  	[super dealloc];
  }
  
-@@ -306,6 +372,10 @@ out_free:
+@@ -306,6 +377,10 @@ out_free:
  	// Set Screen Size to automatic if width or height are still 0
  	rdpSettings *settings = _freerdp->context->settings;
  
@@ -4024,7 +4972,7 @@ index 44048ef..0d1082b 100644
  	if (freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth) == 0 ||
  	    freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) == 0)
  	{
-@@ -392,20 +462,46 @@ out_free:
+@@ -392,20 +467,46 @@ out_free:
  #pragma mark -
  #pragma mark Input events
  
@@ -4075,7 +5023,7 @@ index 44048ef..0d1082b 100644
  }
  
  - (void)sendMonitorLayoutWithSize:(CGSize)size
-@@ -420,10 +516,189 @@ out_free:
+@@ -420,10 +521,189 @@ out_free:
  #pragma mark -
  #pragma mark Server events (main thread)
  
@@ -4268,7 +5216,7 @@ index 44048ef..0d1082b 100644
  }
  
  - (void)setRemoteCursor:(RDPCursor *)cursor
-@@ -456,9 +731,50 @@ out_free:
+@@ -456,9 +736,50 @@ out_free:
  		[[self delegate] session:self didChangeRemoteClipboardText:text];
  }
  
@@ -4319,7 +5267,7 @@ index 44048ef..0d1082b 100644
  - (UIImage *)getScreenshotWithSize:(CGSize)size
  {
  	NSAssert([self mfi]->bitmap_context != nil,
-@@ -469,6 +785,7 @@ out_free:
+@@ -469,6 +790,7 @@ out_free:
  	CGContextScaleCTM(UIGraphicsGetCurrentContext(), 1.0, -1.0);
  	CGContextDrawImage(UIGraphicsGetCurrentContext(), CGRectMake(0, 0, size.width, size.height),
  	                   cgImage);
@@ -4327,7 +5275,7 @@ index 44048ef..0d1082b 100644
  	UIImage *viewImage = UIGraphicsGetImageFromCurrentImageContext();
  	UIGraphicsEndImageContext();
  	CGImageRelease(cgImage);
-@@ -485,6 +802,194 @@ out_free:
+@@ -485,6 +807,194 @@ out_free:
  	return _name;
  }
  
@@ -4522,7 +5470,7 @@ index 44048ef..0d1082b 100644
  @end
  
  #pragma mark -
-@@ -555,6 +1060,12 @@ out_free:
+@@ -555,6 +1065,12 @@ out_free:
  		[[self delegate] sessionDidReconnect:self];
  }
  
@@ -4535,7 +5483,7 @@ index 44048ef..0d1082b 100644
  - (void)sessionDidActivateDisplayControl
  {
  	if ([[self delegate] respondsToSelector:@selector(sessionDidActivateDisplayControl:)])
-@@ -588,6 +1099,7 @@ out_free:
+@@ -588,6 +1104,7 @@ out_free:
  
  - (void)sessionBitmapContextWillChange
  {
@@ -4543,7 +5491,7 @@ index 44048ef..0d1082b 100644
  	if ([[self delegate] respondsToSelector:@selector(sessionBitmapContextWillChange:)])
  		[[self delegate] sessionBitmapContextWillChange:self];
  }
-@@ -616,4 +1128,10 @@ out_free:
+@@ -616,4 +1133,10 @@ out_free:
  		[[self delegate] session:self requestsClipboardTextWithParams:params];
  }
  
@@ -4661,7 +5609,7 @@ index ce538a3..7074b11 100644
              <color red="0.0" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
          </systemColor>
 diff --git a/client/iOS/Resources/en.lproj/Localizable.strings b/client/iOS/Resources/en.lproj/Localizable.strings
-index 1ef6d90..dc5dc83 100644
+index 1ef6d90..3eab358 100644
 --- a/client/iOS/Resources/en.lproj/Localizable.strings
 +++ b/client/iOS/Resources/en.lproj/Localizable.strings
 @@ -82,6 +82,12 @@
@@ -4729,7 +5677,17 @@ index 1ef6d90..dc5dc83 100644
  /* Open link in browser (with link as parameter) */
  "Open [%@] in Browser?" = "Open [%@] in Browser?";
  
-@@ -219,11 +243,20 @@
+@@ -198,6 +222,9 @@
+ /* Incomplete bookmark error message */
+ "Press 'Cancel' to abort!\nPress 'Continue' to specify the required fields!" = "Press 'Cancel' to abort!\nPress 'Continue' to specify the required fields!";
+ 
++/* Sound performance setting */
++"Play Sound" = "Play Sound";
++
+ /* Connecting progress view - reconnect label */
+ "Reconnecting" = "Reconnecting";
+ 
+@@ -219,11 +246,20 @@
  /* Server Certificate Handling section title */
  "Server Certificate Handling" = "Server Certificate Handling";
  
@@ -4750,7 +5708,7 @@ index 1ef6d90..dc5dc83 100644
  /* Swap Mouse Button UI setting */
  "Swap Mouse Buttons" = "Swap Mouse Buttons";
  
-@@ -259,6 +292,9 @@
+@@ -259,6 +295,9 @@
  /* Use Themes performance setting */
  "Visual Styles" = "Visual Styles";
  
